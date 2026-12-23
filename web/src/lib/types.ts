@@ -150,16 +150,36 @@ export interface AskResponse {
 
 export interface InningsSummary {
   innings: number;
+  scoreboard: InningsScoreboard | null;
+  narrative: {
+    tempo: 'Explosive' | 'Balanced' | 'Bowling-dominated' | 'Early stages';
+    headline: string;
+    storyline: string;
+    takeaway: string;
+    source: 'llm' | 'template';
+  };
+  metrics: {
+    dotBallPct: number;
+    boundaryPct: number;
+    extrasPct: number;
+    topBatter: { name: string; runs: number; balls: number; strikeRate: number } | null;
+    keyBowler: { name: string; wickets: number; runsConceded: number; economy: number } | null;
+    biggestOver: { overNumber: number; runs: number; wickets: number } | null;
+    quietestOver: { overNumber: number; runs: number; wickets: number } | null;
+  };
   highlights: Array<{
     seq: number;
     overNumber: number;
     legalBallNumber: number | null;
+    overStamp: string;
+    category: 'BREAKTHROUGH' | 'MAXIMUM' | 'BOUNDARY' | 'PIVOT';
     batter: string;
     bowler: string;
     runsBatter: number;
     isWicket: boolean;
     wicketType: string | null;
     headline: string;
+    context: string;
     commentary: string | null;
   }>;
 }

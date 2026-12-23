@@ -165,15 +165,26 @@ test('Phase 6: trending, debates (no self-points, 1 switch, separate leaderboard
     assert.equal(closed.status, 'closed');
     assert.match(closed.outcomeSummary ?? '', /Split:/);
 
-    // 5. G2 innings summary returns top 3 impact highlights (Wicket > 6 > 4)
+    // 5. G2 innings summary returns structured 4-part narrative + top 3 categorized highlights
     const summaryRes = await fetch(`${baseUrl}/api/matches/demo/summary`);
     const summaryBody = (await summaryRes.json()) as {
-      highlights: Array<{ isWicket: boolean; runsBatter: number }>;
+      narrative: { tempo: string; headline: string; storyline: string; takeaway: string };
+      metrics: { dotBallPct: number; boundaryPct: number; topBatter: { runs: number } | null };
+      highlights: Array<{ isWicket: boolean; runsBatter: number; category: string; overStamp: string; headline: string }>;
     };
+    assert.ok(summaryBody.narrative.headline.length > 5);
+    assert.ok(summaryBody.narrative.storyline.length > 10);
+    assert.ok(summaryBody.narrative.takeaway.length > 5);
+    assert.ok(summaryBody.metrics.topBatter !== null);
     assert.equal(summaryBody.highlights.length, 3);
     assert.equal(summaryBody.highlights[0].isWicket, true);
+    assert.equal(summaryBody.highlights[0].category, 'BREAKTHROUGH');
     assert.equal(summaryBody.highlights[1].runsBatter, 6);
+    assert.equal(summaryBody.highlights[1].category, 'MAXIMUM');
     assert.equal(summaryBody.highlights[2].runsBatter, 4);
+    assert.equal(summaryBody.highlights[2].category, 'BOUNDARY');
+    // Ensure headlines are distinct (zero copy-paste redundancy)
+    assert.equal(new Set(summaryBody.highlights.map((h) => h.headline)).size, 3);
   } finally {
     await pubsub.close();
     await rateLimiter.close();

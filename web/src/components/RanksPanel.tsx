@@ -194,23 +194,122 @@ export function RanksPanel({
         )}
       </section>
 
-      {/* G2 Innings Summary (Top 3 Highlights) */}
+      {/* G2 Innings Summary — Systematic 4-Part Broadcast Card */}
       {summary && summary.highlights.length > 0 && (
-        <section className="card">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
-            <Sparkles size={15} color="#10b981" aria-hidden="true" />
-            <strong style={{ fontSize: '0.88rem' }}>
-              Innings {summary.innings} Summary · Top 3 Highlights
-            </strong>
+        <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Sparkles size={15} color="#10b981" aria-hidden="true" />
+              <strong style={{ fontSize: '0.88rem' }}>Innings {summary.innings} Brief</strong>
+            </div>
+            <span className="status-pill status-live" style={{ fontSize: '0.68rem' }}>
+              {summary.narrative.tempo.toUpperCase()}
+            </span>
           </div>
-          <ol style={{ paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 6, fontSize: '0.82rem' }}>
-            {summary.highlights.map((h) => (
-              <li key={h.seq}>
-                <strong>{h.headline}</strong>{' '}
-                <span style={{ color: 'var(--text-muted)' }}>(ov {h.overNumber}, #{h.seq})</span>
-              </li>
-            ))}
-          </ol>
+
+          <div>
+            <h3 style={{ fontSize: '1rem', fontWeight: 800, marginBottom: 4 }}>
+              {summary.narrative.headline}
+            </h3>
+            <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+              {summary.narrative.storyline}
+            </p>
+          </div>
+
+          {/* 3-Stat Leader Strip */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+            <div style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 10, padding: '7px 8px' }}>
+              <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Top Bat</div>
+              <div style={{ fontSize: '0.78rem', fontWeight: 700 }}>
+                {summary.metrics.topBatter ? `${summary.metrics.topBatter.name}` : '—'}
+              </div>
+              <div style={{ fontSize: '0.7rem', color: 'var(--emerald)' }}>
+                {summary.metrics.topBatter ? `${summary.metrics.topBatter.runs} (${summary.metrics.topBatter.balls})` : ''}
+              </div>
+            </div>
+            <div style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 10, padding: '7px 8px' }}>
+              <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Key Bowl</div>
+              <div style={{ fontSize: '0.78rem', fontWeight: 700 }}>
+                {summary.metrics.keyBowler ? `${summary.metrics.keyBowler.name}` : '—'}
+              </div>
+              <div style={{ fontSize: '0.7rem', color: 'var(--cyan)' }}>
+                {summary.metrics.keyBowler
+                  ? `${summary.metrics.keyBowler.wickets}w · ${summary.metrics.keyBowler.economy}`
+                  : ''}
+              </div>
+            </div>
+            <div style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 10, padding: '7px 8px' }}>
+              <div style={{ fontSize: '0.66rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Best Over</div>
+              <div style={{ fontSize: '0.78rem', fontWeight: 700 }}>
+                {summary.metrics.biggestOver ? `Over ${summary.metrics.biggestOver.overNumber}` : '—'}
+              </div>
+              <div style={{ fontSize: '0.7rem', color: 'var(--amber)' }}>
+                {summary.metrics.biggestOver ? `${summary.metrics.biggestOver.runs} runs` : ''}
+              </div>
+            </div>
+          </div>
+
+          {/* Dot % vs Boundary % Rhythm Bar */}
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: 'var(--text-muted)', marginBottom: 4 }}>
+              <span>Dots {summary.metrics.dotBallPct}%</span>
+              <span>Boundaries {summary.metrics.boundaryPct}%</span>
+              <span>Extras {summary.metrics.extrasPct}%</span>
+            </div>
+            <div style={{ display: 'flex', height: 6, borderRadius: 999, overflow: 'hidden', background: 'var(--bg)' }}>
+              <div style={{ width: `${summary.metrics.dotBallPct}%`, background: '#64748b' }} />
+              <div style={{ width: `${summary.metrics.boundaryPct}%`, background: 'var(--amber)' }} />
+            </div>
+          </div>
+
+          {/* 3 Turning Points (Non-Redundant Category Chips) */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+              3 Turning Points
+            </div>
+            {summary.highlights.map((h) => {
+              const chipColor =
+                h.category === 'BREAKTHROUGH'
+                  ? 'var(--crimson)'
+                  : h.category === 'MAXIMUM'
+                  ? 'var(--amber)'
+                  : h.category === 'BOUNDARY'
+                  ? 'var(--cyan)'
+                  : 'var(--emerald)';
+              return (
+                <div
+                  key={h.seq}
+                  style={{
+                    background: 'var(--bg)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 10,
+                    padding: '8px 10px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 2,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.68rem' }}>
+                    <span style={{ fontWeight: 800, color: chipColor }}>{h.category}</span>
+                    <span style={{ color: 'var(--text-muted)' }}>ov {h.overStamp}</span>
+                  </div>
+                  <strong style={{ fontSize: '0.82rem' }}>{h.headline}</strong>
+                  <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>{h.context}</span>
+                </div>
+              );
+            })}
+          </div>
+
+          <div
+            style={{
+              borderTop: '1px solid var(--border)',
+              paddingTop: 8,
+              fontSize: '0.78rem',
+              color: 'var(--text-muted)',
+            }}
+          >
+            <strong style={{ color: 'var(--text)' }}>Takeaway:</strong> {summary.narrative.takeaway}
+          </div>
         </section>
       )}
     </div>

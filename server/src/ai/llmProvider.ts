@@ -301,4 +301,50 @@ export class LlmProvider {
     const text = await this.callLlm(prompt);
     return text || fallbackAnswer;
   }
+
+  /**
+   * 5. Structured, non-redundant G2 innings narrative.
+   *    The model ONLY frames pre-computed PostgreSQL metrics into a crisp 3-part arc:
+   *      - headline (max 10 words, tempo-matched)
+   *      - storyline (2 tight sentences on leaders & momentum; NEVER repeats highlights verbatim)
+   *      - takeaway (1 sharp outlook line)
+   */
+  async generateInningsNarrative(
+    verifiedFacts: Record<string, unknown>,
+    fallback: { headline: string; storyline: string; takeaway: string }
+  ): Promise<{ headline: string; storyline: string; takeaway: string; source: 'llm' | 'template' }> {
+    if (!this.isActive) return { ...fallback, source: 'template' };
+
+    const prompt = [
+      'You are a crisp sports broadcast editor summarizing ONE cricket innings.',
+      'Use ONLY the exact numbers in verifiedFacts. Never invent or alter any number.',
+      'Avoid clichés, filler, and repeating the same phrase or player template.',
+      'Do NOT restate the 3 highlight events verbatim; focus on momentum, leaders, and rhythm.',
+      'Respond strictly with JSON: {"headline":"...","storyline":"...","takeaway":"..."}',
+      `verifiedFacts: ${JSON.stringify(verifiedFacts)}`,
+    ].join('\n');
+
+    const raw = await this.callLlm(prompt);
+    if (!raw) return { ...fallback, source: 'template' };
+
+    try {
+      const cleaned = raw.replace(/```json|```/g, '').trim();
+      const parsed = JSON.parse(cleaned) as Partial<{
+        headline: string;
+        storyline: string;
+        takeaway: string;
+      }>;
+      if (parsed.headline && parsed.storyline && parsed.takeaway) {
+        return {
+          headline: String(parsed.headline).trim(),
+          storyline: String(parsed.storyline).trim(),
+          takeaway: String(parsed.takeaway).trim(),
+          source: 'llm',
+        };
+      }
+      return { ...fallback, source: 'template' };
+    } catch {
+      return { ...fallback, source: 'template' };
+    }
+  }
 }

@@ -45,7 +45,7 @@ async function main(): Promise<void> {
   const predictions = new PredictionService(db, pubsub);
   const chat = new ChatService(db, rateLimiter, llm, pubsub);
   const ask = new AskService(db, llm);
-  const signature = new SignatureService(db, pubsub);
+  const signature = new SignatureService(db, pubsub, llm);
 
   // Wire asynchronous post-ball hooks (ball is ALWAYS broadcast BEFORE these run!)
   simulator.onBallDelivered(async (ctx) => {

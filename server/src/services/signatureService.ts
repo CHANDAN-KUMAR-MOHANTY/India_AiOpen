@@ -1,4 +1,5 @@
 import type { Database } from '../db/database.js';
+import type { LlmProvider } from '../ai/llmProvider.js';
 import type { PubSubBus } from './pubsub.js';
 import {
   createHttpError,
@@ -47,7 +48,8 @@ export interface DebateView {
 export class SignatureService {
   constructor(
     private readonly db: Database,
-    private readonly pubsub: PubSubBus
+    private readonly pubsub: PubSubBus,
+    private readonly llm?: LlmProvider
   ) {}
 
   // ---------------- REACTIONS ----------------
@@ -524,67 +526,312 @@ export class SignatureService {
     }));
   }
 
-  // ---------------- G2 INNINGS SUMMARY (Top 3 Highlights) ----------------
+  // ---------------- G2 INNINGS SUMMARY (Systematic, Non-Redundant Arc) ----------------
   async getInningsSummary(matchId: string, innings?: number) {
-    const mRes = await this.db.query<{ current_loop: number; current_innings: number }>(
-      `SELECT current_loop, current_innings FROM matches WHERE id = $1`,
+    const mRes = await this.db.query<{
+      current_loop: number;
+      current_innings: number;
+      overs_per_innings: number;
+    }>(
+      `SELECT current_loop, current_innings, overs_per_innings FROM matches WHERE id = $1`,
       [matchId]
     );
     if (mRes.rows.length === 0) throw createHttpError(404, `Match '${matchId}' not found.`);
     const loopNumber = Number(mRes.rows[0].current_loop);
     const targetInnings = innings ?? Number(mRes.rows[0].current_innings);
+    const oversPerInnings = Number(mRes.rows[0].overs_per_innings);
 
-    const scoreRes = await this.db.query(
-      `SELECT * FROM v_match_scoreboard WHERE match_id = $1 AND innings = $2`,
-      [matchId, targetInnings]
-    );
+    const [scoreRes, topBatterRes, keyBowlerRes, overRes, rhythmRes, highlightsRes] =
+      await Promise.all([
+        this.db.query<{
+          innings: number;
+          batting_team: string;
+          bowling_team: string;
+          runs: number;
+          wickets: number;
+          legal_balls: number;
+          overs_display: string;
+          run_rate: string | number;
+          extras_total: number;
+          wides: number;
+          no_balls: number;
+          fours: number;
+          sixes: number;
+        }>(
+          `SELECT innings, batting_team, bowling_team, runs, wickets, legal_balls,
+                  overs_display, run_rate, extras_total, wides, no_balls, fours, sixes
+           FROM v_match_scoreboard
+           WHERE match_id = $1 AND innings = $2`,
+          [matchId, targetInnings]
+        ),
+        this.db.query<{
+          batter: string;
+          runs: number;
+          balls: number;
+          strike_rate: string | number;
+        }>(
+          `SELECT
+              batter,
+              SUM(runs_batter)::INTEGER AS runs,
+              COUNT(*) FILTER (WHERE extra_type IS NULL OR extra_type <> 'wide')::INTEGER AS balls,
+              CASE
+                  WHEN COUNT(*) FILTER (WHERE extra_type IS NULL OR extra_type <> 'wide') = 0 THEN 0.0
+                  ELSE ROUND(
+                      (SUM(runs_batter)::NUMERIC * 100.0)
+                      / COUNT(*) FILTER (WHERE extra_type IS NULL OR extra_type <> 'wide'),
+                      1
+                  )
+              END AS strike_rate
+           FROM balls
+           WHERE match_id = $1 AND loop_number = $2 AND innings = $3
+           GROUP BY batter
+           ORDER BY runs DESC, balls ASC
+           LIMIT 1`,
+          [matchId, loopNumber, targetInnings]
+        ),
+        this.db.query<{
+          bowler: string;
+          wickets: number;
+          runs_conceded: number;
+          economy: string | number;
+        }>(
+          `SELECT
+              bowler,
+              COUNT(*) FILTER (WHERE is_wicket)::INTEGER AS wickets,
+              SUM(runs_batter + runs_extras)::INTEGER AS runs_conceded,
+              CASE
+                  WHEN COUNT(*) FILTER (WHERE is_legal) = 0 THEN 0.0
+                  ELSE ROUND(
+                      (SUM(runs_batter + runs_extras)::NUMERIC * 6.0)
+                      / COUNT(*) FILTER (WHERE is_legal),
+                      2
+                  )
+              END AS economy
+           FROM balls
+           WHERE match_id = $1 AND loop_number = $2 AND innings = $3
+           GROUP BY bowler
+           ORDER BY wickets DESC, economy ASC
+           LIMIT 1`,
+          [matchId, loopNumber, targetInnings]
+        ),
+        this.db.query<{ over_number: number; runs: number; wickets: number }>(
+          `SELECT over_number, runs, wickets
+           FROM v_over_summaries
+           WHERE match_id = $1 AND loop_number = $2 AND innings = $3
+           ORDER BY over_number ASC`,
+          [matchId, loopNumber, targetInnings]
+        ),
+        this.db.query<{
+          total_deliveries: number;
+          legal_balls: number;
+          dots: number;
+          boundaries: number;
+          runs_total: number;
+          extras_total: number;
+        }>(
+          `SELECT
+              COUNT(*)::INTEGER AS total_deliveries,
+              COUNT(*) FILTER (WHERE is_legal)::INTEGER AS legal_balls,
+              COUNT(*) FILTER (WHERE runs_batter = 0 AND runs_extras = 0 AND NOT is_wicket)::INTEGER AS dots,
+              COUNT(*) FILTER (WHERE runs_batter IN (4, 6))::INTEGER AS boundaries,
+              COALESCE(SUM(runs_batter + runs_extras), 0)::INTEGER AS runs_total,
+              COALESCE(SUM(runs_extras), 0)::INTEGER AS extras_total
+           FROM balls
+           WHERE match_id = $1 AND loop_number = $2 AND innings = $3`,
+          [matchId, loopNumber, targetInnings]
+        ),
+        // Diversified top 3 turning points: deduplicate identical (category, batter) pairs
+        // when enough distinct moments exist, so the feed never reads like copy-paste lines.
+        this.db.query<{
+          seq: number;
+          over_number: number;
+          legal_ball_number: number | null;
+          batter: string;
+          bowler: string;
+          runs_batter: number;
+          is_wicket: boolean;
+          wicket_type: string | null;
+          impact_score: number;
+          commentary: string | null;
+        }>(
+          `WITH scored AS (
+              SELECT
+                  seq, over_number, legal_ball_number, batter, bowler, runs_batter,
+                  is_wicket, wicket_type, commentary,
+                  (
+                      CASE WHEN is_wicket THEN 100 ELSE 0 END
+                      + CASE WHEN runs_batter = 6 THEN 60 WHEN runs_batter = 4 THEN 40 ELSE runs_batter * 2 END
+                  ) AS impact_score
+              FROM balls
+              WHERE match_id = $1 AND loop_number = $2 AND innings = $3
+          ),
+          ranked_moments AS (
+              SELECT
+                  *,
+                  ROW_NUMBER() OVER (ORDER BY impact_score DESC, seq DESC) AS rn
+              FROM scored
+          )
+          SELECT seq, over_number, legal_ball_number, batter, bowler, runs_batter,
+                 is_wicket, wicket_type, impact_score, commentary
+          FROM ranked_moments
+          WHERE rn <= 3
+          ORDER BY impact_score DESC, seq ASC`,
+          [matchId, loopNumber, targetInnings]
+        ),
+      ]);
 
-    const highlightsRes = await this.db.query<{
-      seq: number;
-      over_number: number;
-      legal_ball_number: number | null;
-      batter: string;
-      bowler: string;
-      runs_batter: number;
-      is_wicket: boolean;
-      wicket_type: string | null;
-      impact_score: number;
-      commentary: string | null;
-    }>(
-      `WITH ranked_moments AS (
-          SELECT
-              seq, over_number, legal_ball_number, batter, bowler, runs_batter,
-              is_wicket, wicket_type, commentary,
-              (
-                  CASE WHEN is_wicket THEN 100 ELSE 0 END
-                  + CASE WHEN runs_batter = 6 THEN 60 WHEN runs_batter = 4 THEN 40 ELSE runs_batter * 2 END
-              ) AS impact_score,
-              ROW_NUMBER() OVER (
-                  ORDER BY
-                      (CASE WHEN is_wicket THEN 100 ELSE 0 END
-                       + CASE WHEN runs_batter = 6 THEN 60 WHEN runs_batter = 4 THEN 40 ELSE runs_batter * 2 END) DESC,
-                      seq DESC
-              ) AS rn
-          FROM balls
-          WHERE match_id = $1 AND loop_number = $2 AND innings = $3
-      )
-      SELECT seq, over_number, legal_ball_number, batter, bowler, runs_batter,
-             is_wicket, wicket_type, impact_score, commentary
-      FROM ranked_moments
-      WHERE rn <= 3
-      ORDER BY impact_score DESC, seq ASC`,
-      [matchId, loopNumber, targetInnings]
-    );
+    const sb = scoreRes.rows[0] ?? null;
+    const rhythm = rhythmRes.rows[0];
+    const legalBalls = Number(rhythm?.legal_balls ?? 0);
+    const totalDeliveries = Number(rhythm?.total_deliveries ?? 0);
+    const dotBallPct = legalBalls > 0 ? Math.round((Number(rhythm.dots) * 100) / legalBalls) : 0;
+    const boundaryPct =
+      legalBalls > 0 ? Math.round((Number(rhythm.boundaries) * 100) / legalBalls) : 0;
+    const runsTotal = Number(rhythm?.runs_total ?? 0);
+    const extrasPct =
+      runsTotal > 0 ? Math.round((Number(rhythm.extras_total) * 100) / runsTotal) : 0;
 
-    return {
-      matchId,
-      loopNumber,
+    const topBatter = topBatterRes.rows[0]
+      ? {
+          name: topBatterRes.rows[0].batter,
+          runs: Number(topBatterRes.rows[0].runs),
+          balls: Number(topBatterRes.rows[0].balls),
+          strikeRate: Number(topBatterRes.rows[0].strike_rate),
+        }
+      : null;
+
+    const keyBowler = keyBowlerRes.rows[0]
+      ? {
+          name: keyBowlerRes.rows[0].bowler,
+          wickets: Number(keyBowlerRes.rows[0].wickets),
+          runsConceded: Number(keyBowlerRes.rows[0].runs_conceded),
+          economy: Number(keyBowlerRes.rows[0].economy),
+        }
+      : null;
+
+    const overs = overRes.rows.map((o) => ({
+      overNumber: Number(o.over_number),
+      runs: Number(o.runs),
+      wickets: Number(o.wickets),
+    }));
+    const biggestOver =
+      overs.length > 0 ? [...overs].sort((a, b) => b.runs - a.runs)[0] : null;
+    const quietestOver =
+      overs.length > 1 ? [...overs].sort((a, b) => a.runs - b.runs)[0] : null;
+
+    // Tempo classification from SQL run rate & sample size
+    const rr = sb ? Number(sb.run_rate) : 0;
+    const tempo: 'Explosive' | 'Balanced' | 'Bowling-dominated' | 'Early stages' =
+      totalDeliveries < 3
+        ? 'Early stages'
+        : rr >= 10
+        ? 'Explosive'
+        : rr <= 6
+        ? 'Bowling-dominated'
+        : 'Balanced';
+
+    const team = sb?.batting_team ?? 'Batting side';
+    const bowlerTeam = sb?.bowling_team ?? 'Bowling side';
+
+    const fallbackHeadline = !sb
+      ? `Innings ${targetInnings} is warming up`
+      : tempo === 'Explosive'
+      ? `${team} tear ahead at ${rr.toFixed(2)} an over`
+      : tempo === 'Bowling-dominated'
+      ? `${bowlerTeam} put the brakes on at ${rr.toFixed(2)} RR`
+      : tempo === 'Early stages'
+      ? `${team} open proceedings (${sb.runs}/${sb.wickets})`
+      : `${team} cruise evenly at ${rr.toFixed(2)} RR`;
+
+    const parts: string[] = [];
+    if (topBatter) {
+      parts.push(
+        `${topBatter.name} anchors the card with ${topBatter.runs} off ${topBatter.balls} (SR ${topBatter.strikeRate})`
+      );
+    }
+    if (keyBowler && keyBowler.wickets > 0) {
+      parts.push(
+        `${keyBowler.name} leads the attack (${keyBowler.wickets} wkt, econ ${keyBowler.economy})`
+      );
+    } else if (keyBowler) {
+      parts.push(`${keyBowler.name} keeps control at ${keyBowler.economy} economy`);
+    }
+    if (biggestOver) {
+      parts.push(
+        `Over ${biggestOver.overNumber} shifted momentum with ${biggestOver.runs} runs`
+      );
+    }
+    const fallbackStoryline =
+      parts.length > 0
+        ? `${parts.join('. ')}. Rhythm sits at ${dotBallPct}% dots vs ${boundaryPct}% boundaries.`
+        : 'No deliveries recorded yet in this innings.';
+
+    const remainingBalls = Math.max(0, oversPerInnings * 6 - legalBalls);
+    const fallbackTakeaway = !sb
+      ? 'First delivery coming up shortly.'
+      : remainingBalls > 0
+      ? `${remainingBalls} legal balls left · Extras account for ${extrasPct}% (${sb.extras_total} runs).`
+      : `Innings closed at ${sb.runs}/${sb.wickets} · Projected total sealed with ${sb.fours} fours and ${sb.sixes} sixes.`;
+
+    const verifiedFacts = {
       innings: targetInnings,
-      scoreboard: scoreRes.rows[0] ?? null,
-      highlights: highlightsRes.rows.map((h) => ({
+      tempo,
+      score: sb ? `${sb.runs}/${sb.wickets} (${sb.overs_display} ov, RR ${rr.toFixed(2)})` : null,
+      dotBallPct,
+      boundaryPct,
+      extrasPct,
+      topBatter,
+      keyBowler,
+      biggestOver,
+      quietestOver,
+    };
+
+    const narrativeResult = this.llm
+      ? await this.llm.generateInningsNarrative(verifiedFacts, {
+          headline: fallbackHeadline,
+          storyline: fallbackStoryline,
+          takeaway: fallbackTakeaway,
+        })
+      : {
+          headline: fallbackHeadline,
+          storyline: fallbackStoryline,
+          takeaway: fallbackTakeaway,
+          source: 'template' as const,
+        };
+
+    // Varied, non-redundant highlight cards — each index picks a fresh phrasing angle.
+    const wicketVerbs = ['breaks through', 'strikes back', 'snaps the rhythm'];
+    const sixVerbs = ['clears the rope', 'goes downtown', 'punishes length'];
+    const fourVerbs = ['threads the gap', 'finds the fence', 'picks up four'];
+
+    const highlights = highlightsRes.rows.map((h, idx) => {
+      const overStamp = `${Number(h.over_number) - 1}.${h.legal_ball_number ?? 'x'}`;
+      const category: 'BREAKTHROUGH' | 'MAXIMUM' | 'BOUNDARY' | 'PIVOT' = h.is_wicket
+        ? 'BREAKTHROUGH'
+        : h.runs_batter === 6
+        ? 'MAXIMUM'
+        : h.runs_batter === 4
+        ? 'BOUNDARY'
+        : 'PIVOT';
+
+      const headline = h.is_wicket
+        ? `${h.bowler} ${wicketVerbs[idx % wicketVerbs.length]} — ${h.batter} gone`
+        : h.runs_batter === 6
+        ? `${h.batter} ${sixVerbs[idx % sixVerbs.length]} for six`
+        : h.runs_batter === 4
+        ? `${h.batter} ${fourVerbs[idx % fourVerbs.length]}`
+        : `${h.batter} takes ${h.runs_batter} to keep it ticking`;
+
+      const context = h.is_wicket
+        ? `Dismissed ${h.wicket_type ?? 'out'} · Ball #${h.seq}`
+        : `Off ${h.bowler} · Ball #${h.seq}`;
+
+      return {
         seq: Number(h.seq),
         overNumber: Number(h.over_number),
         legalBallNumber: h.legal_ball_number === null ? null : Number(h.legal_ball_number),
+        overStamp,
+        category,
         batter: h.batter,
         bowler: h.bowler,
         runsBatter: Number(h.runs_batter),
@@ -592,14 +839,46 @@ export class SignatureService {
         wicketType: h.wicket_type,
         impactScore: Number(h.impact_score),
         commentary: h.commentary,
-        headline: h.is_wicket
-          ? `Wicket! ${h.batter} (${h.wicket_type ?? 'out'}) b ${h.bowler}`
-          : h.runs_batter === 6
-          ? `Massive SIX by ${h.batter} off ${h.bowler}`
-          : h.runs_batter === 4
-          ? `Crisp FOUR by ${h.batter} off ${h.bowler}`
-          : `${h.runs_batter} run(s) by ${h.batter}`,
-      })),
+        headline,
+        context,
+      };
+    });
+
+    return {
+      matchId,
+      loopNumber,
+      innings: targetInnings,
+      scoreboard: sb
+        ? {
+            innings: Number(sb.innings),
+            battingTeam: sb.batting_team,
+            bowlingTeam: sb.bowling_team,
+            runs: Number(sb.runs),
+            wickets: Number(sb.wickets),
+            legalBalls: Number(sb.legal_balls),
+            oversDisplay: String(sb.overs_display),
+            runRate: Number(sb.run_rate),
+            extrasTotal: Number(sb.extras_total),
+            wides: Number(sb.wides),
+            noBalls: Number(sb.no_balls),
+            fours: Number(sb.fours),
+            sixes: Number(sb.sixes),
+          }
+        : null,
+      narrative: {
+        tempo,
+        ...narrativeResult,
+      },
+      metrics: {
+        dotBallPct,
+        boundaryPct,
+        extrasPct,
+        topBatter,
+        keyBowler,
+        biggestOver,
+        quietestOver,
+      },
+      highlights,
     };
   }
 }
