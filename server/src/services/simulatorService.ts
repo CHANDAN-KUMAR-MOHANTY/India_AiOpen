@@ -139,8 +139,18 @@ export class SimulatorService {
   }
 
   async deliverBall(matchId: string, override?: SimulateBallInput): Promise<BallDeliveredContext> {
+    const baseOutcome =
+      override && override.runsBatter !== undefined
+        ? {
+            runsBatter: override.runsBatter,
+            runsExtras: override.runsExtras ?? 0,
+            extraType: override.extraType ?? null,
+            isWicket: override.isWicket ?? false,
+            wicketType: override.wicketType ?? null,
+          }
+        : this.generateRandomOutcome();
     const outcome = {
-      ...this.generateRandomOutcome(),
+      ...baseOutcome,
       ...(override ?? {}),
     };
 
