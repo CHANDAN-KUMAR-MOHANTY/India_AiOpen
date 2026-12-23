@@ -1,0 +1,128 @@
+# =====================================================================
+# Krikbuzz Live - Docker Compose (Local Multi-Instance Ready)
+# Inspired by E:\SOA_S52\SDP_48 docker-compose conventions.
+# Run: docker compose up -d postgres redis
+# Full 2-instance stack: docker compose --profile full up --build
+# =====================================================================
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: krikbuzz-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-krikbuzz_live}
+      POSTGRES_USER: ${POSTGRES_USER:-krikbuzz}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-krikbuzz_dev_change_me}
+    ports:
+      - "5432:5432"
+    volumes:
+      - krikbuzz-pgdata:/var/lib/postgresql/data
+      - ./sql/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./sql/views.sql:/docker-entrypoint-initdb.d/02_views.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-krikbuzz} -d ${POSTGRES_DB:-krikbuzz_live}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - krikbuzz-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: krikbuzz-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - krikbuzz-redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - krikbuzz-net
+
+  api-1:
+    profiles: ["full"]
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: krikbuzz-api-1
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      INSTANCE_ID: api-1
+      DATABASE_URL: postgresql://${POSTGRES_USER:-krikbuzz}:${POSTGRES_PASSWORD:-krikbuzz_dev_change_me}@postgres:5432/${POSTGRES_DB:-krikbuzz_live}
+      REDIS_URL: redis://redis:6379
+      REDIS_ENABLED: "true"
+      JWT_SECRET: ${JWT_SECRET:-change_me_in_prod_32_characters_minimum}
+      DEMO_SIMULATOR_ENABLED: "true"
+      DEMO_BALL_INTERVAL_MS: ${DEMO_BALL_INTERVAL_MS:-2500}
+      LLM_ENABLED: ${LLM_ENABLED:-false}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+    ports:
+      - "4000:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - krikbuzz-net
+
+  api-2:
+    profiles: ["full"]
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: krikbuzz-api-2
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 4001
+      INSTANCE_ID: api-2
+      DATABASE_URL: postgresql://${POSTGRES_USER:-krikbuzz}:${POSTGRES_PASSWORD:-krikbuzz_dev_change_me}@postgres:5432/${POSTGRES_DB:-krikbuzz_live}
+      REDIS_URL: redis://redis:6379
+      REDIS_ENABLED: "true"
+      JWT_SECRET: ${JWT_SECRET:-change_me_in_prod_32_characters_minimum}
+      DEMO_SIMULATOR_ENABLED: "false"
+      LLM_ENABLED: ${LLM_ENABLED:-false}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+    ports:
+      - "4001:4001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - krikbuzz-net
+
+  web:
+    profiles: ["full"]
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: krikbuzz-web
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:4000
+      NEXT_PUBLIC_WS_URL: ws://localhost:4000/ws
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api-1
+    networks:
+      - krikbuzz-net
+
+volumes:
+  krikbuzz-pgdata:
+  krikbuzz-redisdata:
+
+networks:
+  krikbuzz-net:
+    driver: bridge
