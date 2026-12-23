@@ -1,0 +1,27 @@
+# =====================================================================
+# Krikbuzz Live - Caddy Reverse Proxy (Auto HTTPS + WSS + Load Balance)
+# =====================================================================
+# Routes /api/*, /ws, and /uploads/* across TWO Node API instances
+# (api-1:4000 and api-2:4001) connected via Redis Pub/Sub.
+# Caddy automatically obtains and renews Let's Encrypt TLS certificates.
+# =====================================================================
+
+{$API_DOMAIN} {
+    encode gzip zstd
+
+    # WebSocket & HTTP API fanout across both instances
+    reverse_proxy api-1:4000 api-2:4001 {
+        lb_policy least_conn
+        health_uri /api/health
+        health_interval 10s
+        health_timeout 3s
+    }
+
+    # Security headers
+    header {
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        Referrer-Policy strict-origin-when-cross-origin
+        -Server
+    }
+}

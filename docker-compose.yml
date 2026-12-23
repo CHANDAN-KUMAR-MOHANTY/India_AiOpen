@@ -48,8 +48,8 @@ services:
   api-1:
     profiles: ["full"]
     build:
-      context: ./server
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: server/Dockerfile
     container_name: krikbuzz-api-1
     restart: unless-stopped
     environment:
@@ -77,8 +77,8 @@ services:
   api-2:
     profiles: ["full"]
     build:
-      context: ./server
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: server/Dockerfile
     container_name: krikbuzz-api-2
     restart: unless-stopped
     environment:

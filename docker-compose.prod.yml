@@ -1,0 +1,152 @@
+# =====================================================================
+# Krikbuzz Live - Production AWS EC2 Docker Compose
+# Stack: PostgreSQL 16 + Redis 7 + 2x API/WS Nodes + Caddy TLS/WSS
+# Usage: docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+# Note: Only ports 80 and 443 are exposed publicly. DB & Redis stay private.
+# =====================================================================
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: krikbuzz-prod-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-krikbuzz_live}
+      POSTGRES_USER: ${POSTGRES_USER:-krikbuzz}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./sql/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./sql/views.sql:/docker-entrypoint-initdb.d/02_views.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-krikbuzz} -d ${POSTGRES_DB:-krikbuzz_live}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+
+  redis:
+    image: redis:7-alpine
+    container_name: krikbuzz-prod-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - internal
+
+  api-1:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    container_name: krikbuzz-prod-api-1
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      HOST: 0.0.0.0
+      INSTANCE_ID: api-1
+      CORS_ORIGIN: ${CORS_ORIGIN:?CORS_ORIGIN is required}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-krikbuzz}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-krikbuzz_live}
+      REDIS_URL: redis://redis:6379
+      REDIS_ENABLED: "true"
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@krikbuzz.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
+      ADMIN_NAME: ${ADMIN_NAME:-Match Admin}
+      # Demo simulator runs ONLY on api-1 so deliveries are never duplicated
+      DEMO_SIMULATOR_ENABLED: "true"
+      DEMO_BALL_INTERVAL_MS: ${DEMO_BALL_INTERVAL_MS:-2500}
+      DEMO_OVERS_PER_INNINGS: ${DEMO_OVERS_PER_INNINGS:-5}
+      PHOTO_UPLOAD_ALLOWLIST: ${PHOTO_UPLOAD_ALLOWLIST:-admin@krikbuzz.local}
+      UPLOAD_DIR: /app/uploads
+      LLM_ENABLED: ${LLM_ENABLED:-false}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-gemini-2.0-flash}
+      LLM_TIMEOUT_MS: ${LLM_TIMEOUT_MS:-4000}
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - internal
+
+  api-2:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    container_name: krikbuzz-prod-api-2
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 4001
+      HOST: 0.0.0.0
+      INSTANCE_ID: api-2
+      CORS_ORIGIN: ${CORS_ORIGIN:?CORS_ORIGIN is required}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-krikbuzz}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-krikbuzz_live}
+      REDIS_URL: redis://redis:6379
+      REDIS_ENABLED: "true"
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@krikbuzz.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
+      ADMIN_NAME: ${ADMIN_NAME:-Match Admin}
+      DEMO_SIMULATOR_ENABLED: "false"
+      DEMO_OVERS_PER_INNINGS: ${DEMO_OVERS_PER_INNINGS:-5}
+      PHOTO_UPLOAD_ALLOWLIST: ${PHOTO_UPLOAD_ALLOWLIST:-admin@krikbuzz.local}
+      UPLOAD_DIR: /app/uploads
+      LLM_ENABLED: ${LLM_ENABLED:-false}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-gemini-2.0-flash}
+      LLM_TIMEOUT_MS: ${LLM_TIMEOUT_MS:-4000}
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - internal
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: krikbuzz-prod-caddy
+    restart: unless-stopped
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?API_DOMAIN is required}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api-1
+      - api-2
+    networks:
+      - internal
+
+volumes:
+  pgdata:
+  redisdata:
+  uploads:
+  caddy_data:
+  caddy_config:
+
+networks:
+  internal:
+    driver: bridge
