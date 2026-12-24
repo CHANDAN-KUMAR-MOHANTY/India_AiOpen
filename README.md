@@ -1,178 +1,165 @@
 # Krikbuzz Live — The Thread
 
-A mobile-first live cricket match centre built with **TypeScript throughout** (`Next.js`, `Node.js`, `Express`, `ws`, `PostgreSQL`, and `Redis`) — featuring **zero-loss WebSocket replay**, **database-enforced prediction & debate integrity**, **rate-limited moderated chat**, **SQL-verified “Ask the Match”** with proof beads, and a pluggable **AI provider module** that gracefully degrades when turned off.
+A mobile-first live cricket match centre built with TypeScript, Next.js, Express, WebSockets, PostgreSQL, and Redis. Follow each delivery as a bead in **The Thread**, predict the next over, join moderated fan chat and debates, and ask questions answered from stored match data.
 
-> *Repository conventions, Windows helper scripts, and documentation structure inspired by `E:\SOA_S52\SDP_48` and `SkillEX_4\bankjwtauth`.*
+The demo simulator writes each delivery to PostgreSQL before broadcasting it. WebSocket reconnects replay missed deliveries in sequence, and optional AI commentary arrives separately so the live feed never waits for the model.
 
----
+## What’s inside
 
-## 1. Architecture & Port Allocation
+- **Live match centre:** pinned scoreboard, ball-by-ball Thread, over knots, wicket breaks, and a plain-list alternative.
+- **Reconnect replay:** ordered catch-up from the last seen sequence, buffering live deliveries while replay runs, then duplicate suppression.
+- **Predictions:** one prediction per fan per over, locked on the first delivery, with exact and adjacent-bucket scoring.
+- **Fan features:** moderated and rate-limited chat, reactions, allowlisted photo moments, trending questions, and Dressing Room Debates.
+- **Ask the Match:** SQL-derived answers with proof delivery sequences; unsupported questions are explicitly refused.
+- **Ranks and match story:** separate prediction and persuasion leaderboards, shareable “I called it” cards, wicket notifications, and a three-highlight innings brief.
+- **Offline shell:** installable PWA with a cached match snapshot and service-worker shell.
+
+## Architecture
 
 ```mermaid
-flowchart TB
-    Web["Next.js PWA — The Thread<br/>(Port 3000)"]
-    API1["Express + WebSocket Server (api-1)<br/>(Port 4000 · Demo Simulator ON)"]
-    API2["Express + WebSocket Server (api-2)<br/>(Port 4001 · Multi-instance Ready)"]
-    Redis["Redis 7<br/>(Port 6379 · Pub/Sub + 5/10s Rate Limit)"]
-    PG[("PostgreSQL 16<br/>(Port 5432 · Schema, Views, Indexes)")]
-    LLM["Pluggable LLM Provider<br/>(mock / gemini / openai)"]
-
-    Web -->|REST + WS /ws?matchId&since| API1
-    Web -.->|Load Balanced| API2
-    API1 <--> Redis
-    API2 <--> Redis
-    API1 <--> PG
-    API2 <--> PG
-    API1 -.->|Async Commentary / Mod / Phrasing| LLM
+flowchart LR
+    Web["Next.js PWA :3000"] -->|"REST + WebSocket"| API["Express + ws :4000"]
+    API --> PG[("PostgreSQL / PGlite")]
+    API -.-> Redis["Redis Pub/Sub + shared rate limits"]
+    API -.-> LLM["LLM provider module"]
 ```
 
-| Module | Port | Technology Stack | Responsibilities |
-| :--- | :--- | :--- | :--- |
-| **`web/`** | `3000` | Next.js 15, React 19, TypeScript, PWA | Mobile-first **The Thread** UI, plain list view, accessible live region, offline scorecard |
-| **`server/` (api-1)** | `4000` | Express 4, `ws`, TypeScript, Zod, bcrypt, JWT | REST API contract, WebSocket replay hub, demo simulator, AI provider, signature features |
-| **`server/` (api-2)** | `4001` | Express 4, `ws`, TypeScript | Optional 2nd instance sharing Redis Pub/Sub & rate limits via Docker Compose |
-| **`postgres`** | `5432` | PostgreSQL 16 (or embedded PGlite for zero-Docker tests) | 10 normalized 3NF tables, 4 analytical views, CTE/window queries, constraints & indexes |
-| **`redis`** | `6379` | Redis 7 | Multi-instance WebSocket fanout & distributed sliding-window chat rate limiter |
+| Area | Stack | Responsibility |
+| --- | --- | --- |
+| `web/` | Next.js 15, React 19, TypeScript | The Thread UI, PWA, match questions, chat, and ranks |
+| `server/` | Express 4, `ws`, TypeScript | REST API, authentication, simulator, replay, and feature services |
+| `sql/` | PostgreSQL DDL and views | Data integrity, scoreboard and over aggregates, leaderboards |
+| Database | PostgreSQL or PGlite | Authoritative delivery log and application data |
+| Event bus | Redis Pub/Sub or in-process bus | Cross-instance delivery and feature-event fanout |
 
----
+`server/src/ai/llmProvider.ts` is the single provider boundary for optional Gemini/OpenAI integrations. The app works with `LLM_ENABLED=false`; database queries, not the LLM, compute match statistics.
 
-## 2. Repository Structure
+## Run locally
 
-```text
-India_AiOpen/
-├── sql/                        # Highlighted SQL showcase (inspect first!)
-│   ├── schema.sql              # 3NF DDL: 10 tables, CHECK/UNIQUE/FK constraints, indexes
-│   ├── views.sql               # Scoreboard, Over Knots, Prediction & Persuasion leaderboards
-│   ├── queries.sql             # Annotated CTEs, window functions, Ask-the-Match & G2 queries
-│   └── seed.sql                # Structural seed + pgAdmin verification queries
-├── server/                     # Node.js + Express + ws backend (TypeScript)
-│   ├── src/config/env.ts       # Centralized env config (zero hardcoded prod secrets)
-│   ├── src/db/                 # Dual driver (pg Pool + PGlite WASM), migrations, seed
-│   ├── src/ai/llmProvider.ts   # Single pluggable LLM module (mock/gemini/openai + fallback)
-│   ├── src/services/           # auth, match, simulator, pubsub, predictions, rateLimiter, chat, ask, signature
-│   ├── src/routes/             # Express route handlers matching exact contract
-│   ├── src/ws/wsHub.ts         # Zero-loss ordered replay + live buffering + seq dedupe
-│   └── tests/                  # Automated phase test suites (unit, contract, 50-client WS)
-├── web/                        # Next.js mobile-first PWA ("The Thread")
-│   ├── public/                 # manifest.json, icon.svg, sw.js (offline scorecard)
-│   └── src/
-│       ├── lib/                # API client, types, useMatchStream WS replay hook
-│       └── components/         # Scoreboard, ThreadView, MomentSheet, ChatPanel, AskPanel, RanksPanel, AuthModal
-├── docs/
-│   ├── ARCHITECTURE.md         # Reconnect replay, anti-hallucination, 100k fans & AWS/Vercel plan
-│   ├── SQL_DEEP_DIVE.md        # ER diagram, constraints, indexes, EXPLAIN notes
-│   └── RECRUITER_SUMMARY.md    # 1-page interview & college viva cheat sheet
-├── docker-compose.yml          # Postgres + Redis (+ optional full 2-instance profile)
-├── health_check.ps1            # Color-coded port + /api/health status checker
-├── start_local.ps1             # One-click local dev launcher
-└── .env.example                # Safe environment variable template
-```
+### Prerequisites
 
----
+- Node.js 22 or compatible current Node.js
+- npm
+- Docker only if using the PostgreSQL + Redis option
 
-## 3. Required API & WebSocket Contract
+### Quick start (embedded PGlite)
 
-| Method / Path | Auth | Contract Behavior |
-| :--- | :--- | :--- |
-| `GET /api/health` | Public | Returns `{ "status": "ok" }` |
-| `POST /api/auth/signup` | Public | `{email, password, name}` → `{ "token", "user" }` (always creates role `fan`) |
-| `POST /api/auth/login` | Public | `{email, password}` → `{ "token", "user" }` (Bearer JWT) |
-| `GET /api/matches` | Public | Lists matches with live scoreboard from `v_match_scoreboard` |
-| `GET /api/matches/:id/balls?since=<seq>` | Public | Returns `{ "balls": [...] }` with every ball strictly after `seq` |
-| `WS /ws?matchId=<id>&since=<seq>` | Public | Ordered replay + live stream; every ball JSON has `"type": "ball"` and increasing `seq` |
-| `POST /api/matches/:id/predictions` | Bearer | `{innings, over, bucket}` (`0-5`, `6-10`, `11+`); rejects late/duplicate with `409` |
-| `GET /api/matches/:id/leaderboard` | Public | Prediction leaderboard via SQL `DENSE_RANK()` view |
-| `POST /api/matches/:id/chat` | Bearer | `{text}`; 5 msgs/10s (`429`), AI/word-filter moderation (`422`) |
-| `POST /api/matches/:id/ask` | Public | `{question}` → `{ "answer", "refused", "proofSeqs" }` (SQL-computed only) |
-| `POST /api/matches/:id/simulate` | Admin | Delivers a ball (supports optional deterministic override for testing) |
+In two PowerShell terminals:
 
-**Signature Endpoints:** `/trending`, `/debates`, `/debates/:debateId/vote`, `/persuasion-leaderboard`, `/summary` (G2 top 3 highlights), `/balls/:seq/moment`, `/balls/:seq/reactions`, `/balls/:seq/photos` (allowlisted test accounts only).
-
----
-
-## 4. SQL Highlights (Why Recruiters & Faculty Love This Build)
-
-Explore [`docs/SQL_DEEP_DIVE.md`](docs/SQL_DEEP_DIVE.md) for the full ER diagram and `EXPLAIN ANALYZE` notes. Highlights include:
-- **Database-enforced cricket & game rules:** `CHECK` constraints prevent wides/no-balls from counting as legal balls, prevent self-persuasion points, and restrict roles/buckets/scores.
-- **Cross-loop uniqueness:** `UNIQUE (match_id, user_id, loop_number, innings, over_number)` isolates looping demo matches while `seq` never resets.
-- **CTE + `UPDATE ... FROM`:** Atomic prediction scoring (`10` exact / `3` adjacent / `0` miss) in a single SQL statement.
-- **Window functions:** `DENSE_RANK()` for **separate** Prediction and Persuasion leaderboards, `ROW_NUMBER()` for G2 top 3 impact highlights, and `SUM() OVER` for running score progressions.
-- **Zero-hallucination Ask:** `ARRAY_AGG(seq ORDER BY seq)` backs every computed answer with clickable proof beads in the UI.
-
----
-
-## 5. Quick Start
-
-### Option A: Zero-Docker Instant Run (Uses Embedded Real PostgreSQL via PGlite)
 ```powershell
-# 1. Backend (port 4000)
 cd server
 npm.cmd install
 npm.cmd run dev
+```
 
-# 2. Frontend (port 3000) in a second terminal
+```powershell
 cd web
 npm.cmd install
 npm.cmd run dev
 ```
-*(Or simply run `.\start_local.ps1` and check status with `.\health_check.ps1`.)*
 
-### Option B: Docker PostgreSQL + Redis (Full 2-Instance Ready)
+Open [http://localhost:3000](http://localhost:3000). With no `DATABASE_URL`, the server uses PGlite. On first startup it applies the SQL schema/views and seeds the `demo` match and admin account.
+
+For convenience, `.\start_local.ps1` launches the local services and `.\health_check.ps1` checks their status.
+
+### PostgreSQL + Redis with Docker
+
+Copy `.env.example` to `.env`, update the local credentials, then start the data services:
+
 ```powershell
-cp .env.example .env
 docker compose up -d postgres redis
-# Optional full 2-instance stack (ports 4000, 4001, 3000):
+```
+
+To run the complete container stack, including two API instances:
+
+```powershell
 docker compose --profile full up --build
 ```
 
----
+The production-oriented Docker Compose and Caddy configuration are in `docker-compose.prod.yml` and `deploy/Caddyfile`. Review and supply strong environment-specific secrets before deployment; the checked-in development defaults are not production credentials.
 
-## 6. End-to-End Verification Guide (`curl`)
+## Environment configuration
 
-```bash
-# 1. Health check
-curl http://localhost:4000/api/health
+The backend reads environment variables (see `.env.example` and `server/src/config/env.ts`):
 
-# 2. Fan signup (always creates role: "fan")
-curl -X POST http://localhost:4000/api/auth/signup \
-  -H "Content-Type: application/json" \
-  -d '{"email":"fan@example.com","password":"Password@123","name":"Virat Fan"}'
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string; unset selects PGlite |
+| `USE_PGLITE` / `PGLITE_DIR` | Select and configure embedded PGlite |
+| `JWT_SECRET` | JWT signing secret; required in production |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Seeded administrator account |
+| `REDIS_ENABLED` / `REDIS_URL` | Enable shared Pub/Sub and rate limiting |
+| `DEMO_SIMULATOR_ENABLED` | Run the demo delivery simulator on this API instance |
+| `LLM_ENABLED` / `LLM_PROVIDER` / `LLM_API_KEY` | Optional AI features |
+| `PHOTO_UPLOAD_ALLOWLIST` / `UPLOAD_DIR` | Test-account photo access and local storage |
 
-# 3. Live balls replay
-curl "http://localhost:4000/api/matches/demo/balls?since=0"
+The web app accepts `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_WS_URL`; defaults target `localhost:4000`.
 
-# 4. Ask the match (SQL-verified + proofSeqs)
-curl -X POST http://localhost:4000/api/matches/demo/ask \
-  -H "Content-Type: application/json" \
-  -d '{"question":"What is the current score?"}'
+## API contract
 
-# 5. Ask an unanswerable question (explicit refusal, no hallucination)
-curl -X POST http://localhost:4000/api/matches/demo/ask \
-  -H "Content-Type: application/json" \
-  -d '{"question":"Who will win tomorrow?"}'
-```
+| Method and path | Access | Behavior |
+| --- | --- | --- |
+| `GET /api/health` | Public | `{ "status": "ok" }` |
+| `POST /api/auth/signup` | Public | `{email,password,name}` → `{token,user}`; signup role is always `fan` |
+| `POST /api/auth/login` | Public | `{email,password}` → `{token,user}` |
+| `GET /api/matches` | Public | Match list and current-loop scoreboard |
+| `GET /api/matches/:id/balls?since=<seq>` | Public | Every stored ball with `seq > since`, in ascending order |
+| `WS /ws?matchId=<id>&since=<seq>` | Public | Ordered replay, then live ball events with increasing `seq` |
+| `POST /api/matches/:id/predictions` | Bearer | `{innings,over,bucket}` where bucket is `0-5`, `6-10`, or `11+` |
+| `GET /api/matches/:id/leaderboard` | Public | Prediction leaderboard |
+| `POST /api/matches/:id/chat` | Bearer | `{text}`; 5 messages per 10 seconds, moderated |
+| `POST /api/matches/:id/ask` | Public | `{question}` → `{answer,...}` with data-backed proof |
+| `POST /api/matches/:id/simulate` | Admin | Deliver a simulator ball; supports deterministic test overrides |
 
----
+Additional signature routes provide over summaries, moments, reactions, photos, trending topics, debates, persuasion ranks, and innings summaries. See `server/src/routes/matchRoutes.ts` for the complete route list and validation.
 
-## 7. Automated Test Suite
+## Match and replay rules
 
-Run all backend tests (executed against real PostgreSQL SQL via PGlite):
+- The demo match has ID `demo`; its simulator delivers at least one ball every three seconds.
+- A transaction locks the match row, assigns a monotonically increasing per-match `seq`, inserts the ball, and advances the match cursor. Loop rollover changes `loop_number`, never `seq`.
+- Wides and no-balls add runs but do not consume a legal ball. Scoreboard and over statistics are calculated from stored deliveries.
+- On WebSocket connection, the server buffers incoming live balls while it reads all rows after the client’s `since` sequence. It sends replay first, then sorted buffered events newer than the last delivered sequence.
+- The browser tracks seen sequence numbers and reconnects using its highest sequence, avoiding duplicates while catching up after interruptions.
+- Ask-the-Match maps a question to a supported query intent, computes numbers from SQL, and returns proof sequences. Optional AI may phrase verified facts, but does not calculate statistics; unsupported or unavailable data is refused.
+
+## Development and verification
+
+Backend:
+
 ```powershell
 cd server
 npm.cmd run build
 npm.cmd test
 ```
 
-Tests verify:
-- **Phase 1 (Foundation):** `/api/health`, signup always `'fan'`, bcrypt password hashing, duplicate email `409`, Bearer JWT validation, admin `403`/`200` enforcement, SQL `CHECK` constraints.
-- **Phase 2 (Live Feed):** **50 concurrent WebSocket clients** receiving every ball in **< 1 second**, zero-loss reconnect replay with `?since=`, exact wide/no-ball scoreboard math, and loop rollover keeping `seq` monotonic.
-- **Phase 3 (Predictions):** Late/started over rejection (`409`), duplicate rejection (`409`), atomic `10`/`3`/`0` scoring, `DENSE_RANK()` leaderboard, cross-loop isolation.
-- **Phase 4 (Chat & AI):** 5 msgs/10s rate limit (`429`), moderation (`422` via word filter when LLM off), async template commentary, Ask-the-Match proof `seq`s & refusal with **LLM switched OFF**.
-- **Phase 6 (Signature):** Trending `?msg=<id>`, Dressing Room Debates (1 switch, persuasion point, no self-points, separate leaderboard, neutral summary), allowlisted photos (`403` vs `201`), G2 top 3 highlights.
+Frontend:
 
----
+```powershell
+cd web
+npm.cmd run build
+```
 
-## 8. Documentation Index
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Reconnect replay, preventing invented stats, 100k fans scaling analysis, and Vercel + AWS deployment blueprint.
-- [`docs/SQL_DEEP_DIVE.md`](docs/SQL_DEEP_DIVE.md) — ER diagram, database invariants, indexing, and `EXPLAIN ANALYZE` notes.
-- [`docs/RECRUITER_SUMMARY.md`](docs/RECRUITER_SUMMARY.md) — Elevator pitch, interview Q&A, and 2-minute live demo script.
+The backend test phases cover authentication and schema constraints, 50-client WebSocket fanout and replay, prediction locking/scoring, chat and AI fallback, and signature features.
+
+## Project map
+
+```text
+server/src/
+  ai/          LLM provider boundary
+  config/      Environment configuration
+  db/          PostgreSQL/PGlite access, migrations, seed
+  middleware/  Authentication and error handling
+  routes/      REST API
+  services/    Match, simulator, prediction, chat, Ask, and signature logic
+  ws/          WebSocket replay and live delivery
+web/src/
+  app/         Next.js page, layout, and design system
+  components/  Scoreboard, Thread, chat, Ask, ranks, moments, and auth
+  lib/         API client, types, and reconnecting match-stream hook
+sql/           Schema, seed data, analytical views, and example queries
+docs/          Architecture, SQL deep dive, deployment, and project summary
+```
+
+## Deployment and scale notes
+
+Deployment guidance is in [`docs/AWS_DEPLOYMENT.md`](docs/AWS_DEPLOYMENT.md) and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). See [`docs/SQL_DEEP_DIVE.md`](docs/SQL_DEEP_DIVE.md) for the schema and query walkthrough and [`docs/RECRUITER_SUMMARY.md`](docs/RECRUITER_SUMMARY.md) for a concise project overview. At 100,000 concurrent fans, WebSocket fanout and per-connection memory are expected to become the first pressure points, followed by reconnect replay load on PostgreSQL, database connection/write pressure, and hot Redis Pub/Sub fanout. The architecture notes describe gateway sharding, replay caching, connection pooling, and event-bus scaling options.

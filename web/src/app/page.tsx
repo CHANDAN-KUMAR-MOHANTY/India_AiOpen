@@ -200,6 +200,28 @@ export default function HomePage() {
       />
 
       <main className="main-content">
+        <header className="view-heading">
+          <p className="view-eyebrow">KRIKBUZZ LIVE · MATCH CENTRE</p>
+          <h1>
+            {tab === 'thread'
+              ? 'The Thread'
+              : tab === 'chat'
+              ? 'Fan stand'
+              : tab === 'ask'
+              ? 'Ask the match'
+              : 'The clubhouse'}
+          </h1>
+          <p>
+            {tab === 'thread'
+              ? 'Every delivery. One living match story.'
+              : tab === 'chat'
+              ? 'The conversation moves with every ball.'
+              : tab === 'ask'
+              ? 'Straight answers, backed by the scorebook.'
+              : 'Predictions, big calls, and match-day bragging rights.'}
+          </p>
+        </header>
+
         {stream.error && (
           <div className="card" role="alert" style={{ borderColor: 'var(--crimson)', color: '#fda4af', fontSize: '0.84rem' }}>
             {stream.error}
