@@ -372,6 +372,11 @@ The backend suite covers:
 - Sportmonks mapping and deduplication,
 - missing-provider behavior.
 
+## Presentation and interview guide
+
+- [Complete project walkthrough and 20-minute screen script](docs/PROJECT_WALKTHROUGH.md)
+- [Printable PDF walkthrough](docs/PROJECT_WALKTHROUGH.pdf)
+
 ## Deployment
 
 The deployed architecture is currently split across two Vercel projects:

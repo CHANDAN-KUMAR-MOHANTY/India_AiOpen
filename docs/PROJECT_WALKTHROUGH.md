@@ -1,5 +1,7 @@
 # Krikbuzz Live — Interview and AccioMatrix Walkthrough
 
+**PDF:** [`PROJECT_WALKTHROUGH.pdf`](./PROJECT_WALKTHROUGH.pdf)
+
 Use this guide before a code walkthrough or viva. It explains the project at three levels:
 
 1. what the application does,
@@ -501,3 +503,362 @@ Mitigation:
 ### What would you improve next?
 
 > Full AWS ECS or EC2 WebSocket deployment, Redis-backed replay cache, provider queue workers, observability, user notifications, and a more complete live-match scorecard UI.
+
+---
+
+## Screen-by-screen 20-minute presentation script
+
+This is the exact walkthrough you can use during the AccioMatrix session. Use the working frontend:
+
+- **Frontend:** https://web-roan-sigma-18.vercel.app
+- **API health:** https://krikbuzz-api-five.vercel.app/api/health
+- **Match API:** https://krikbuzz-api-five.vercel.app/api/matches
+
+Keep the browser at 100% zoom. Open two browser tabs:
+
+1. The frontend application.
+2. The API health and match JSON pages.
+
+Have a fresh account ready if signup takes more than a few seconds.
+
+## 00:00–01:30 — Opening statement
+
+**Do this**
+
+- Share the frontend link or open it yourself.
+- Keep the browser on `/`.
+- Start in the signup/login screen.
+
+**Say**
+
+> “I built Krikbuzz Live, a full-stack live cricket match centre. It has real and demo match data, delivery-by-delivery Threads, PostgreSQL-backed scores, fan predictions, chat, debates and SQL-verified Ask the Match. I am going to show the user journey first, then I will explain the architecture and database decisions behind it.”
+
+**Point at**
+
+- “Sign Up” and “Login” buttons.
+- Email, password and name fields.
+- The Krikbuzz Live brand.
+
+**Do not spend time here on UI styling.**
+
+Move next only after signup/login is visible.
+
+## 01:30–03:00 — Authentication
+
+**Do this**
+
+- Sign up with a fresh fan account, or log in to an existing account.
+- Wait until `/home` loads.
+- Keep the account name visible at the top.
+
+**Say**
+
+> “Signup always creates a fan account. The backend does not trust a role sent from the browser. It stores a bcrypt password hash and returns a JWT. That JWT is sent to protected endpoints such as predictions and chat.”
+
+**Point at**
+
+- The name displayed in the top-right of `/home`.
+- The `Sign out` button.
+- The match cards below.
+
+**Switch to**
+
+Open `web/src/components/AuthPage.tsx` or explain the flow verbally:
+
+- signup/login form,
+- `apiFetch`,
+- `localStorage` JWT/user storage,
+- redirect to `/home`.
+
+If asked, explain:
+
+> “The browser stores the token and user profile for the session. The server still verifies the JWT and database user role on protected operations.”
+
+## 03:00–05:00 — Match centre
+
+**Do this**
+
+- Stay on `/home`.
+- Point first to the `DEMO LIVE` card.
+- Then point to any `LIVE NOW` Sportmonks card.
+- Explain that upcoming fixtures are also listed.
+
+**Say**
+
+> “The home page combines two data sources. Demo live matches are continuously generated. Real fixtures come from Sportmonks and are normalized into the same match shape so the frontend does not need separate data structures.”
+
+**Point at**
+
+- Match title.
+- Teams.
+- Live/demo status badge.
+- Score and run rate.
+- `Open match`.
+
+**Switch to**
+
+Open `web/src/app/home/page.tsx`, but keep the browser screenshot visible in a split screen if possible.
+
+Explain the code:
+
+- `toMatchCard()` maps demo provider-neutral match summaries.
+- `toFixtureCard()` maps Sportmonks fixtures.
+- the list combines both with duplicate fixture filtering.
+- it refreshes every 30 seconds.
+
+**Choose the next page**
+
+Open the demo match first. This is the reliable demonstration path.
+
+## 05:00–08:00 — Demo match and the Thread
+
+**Do this**
+
+- Open `/matches/demo`.
+- Let the page stay visible for 5–10 seconds.
+- Point to the pinned scoreboard.
+- Point to the newest ball bead.
+- Point to the score and over values.
+
+**Say**
+
+> “The demo match is implemented as a real database match, not just mocked frontend text. A background daemon calls the protected simulator endpoint. Every delivery is inserted into PostgreSQL inside a transaction. The browser polls the match and delivery endpoints and shows the latest Thread.”
+
+**Point at**
+
+- the top scoreboard,
+- the live state badge,
+- the current over,
+- the colored bead shapes,
+- the over-prediction row,
+- the bottom navigation.
+
+**Switch to**
+
+Open `server/src/services/simulatorService.ts`.
+
+Point at:
+
+- `deliverBall()`,
+- the `FOR UPDATE` match lock,
+- `nextSeq`,
+- the ball insert,
+- the match cursor update,
+- `startDemoLoop()` / daemon callback.
+
+**Say**
+
+> “The match row is locked during delivery creation. The next sequence is derived from the database row. The delivery and cursor update are inside one transaction, so a partial write cannot leave a score and delivery out of sync.”
+
+**Switch back to the browser**
+
+- If possible, click **Plain List** and show that it is an accessible alternative.
+- Return to **Thread View**.
+- Click a bead and show its moment details if visible.
+
+## 08:00–10:00 — Match-specific Threads
+
+**Do this**
+
+- Use All matches or browser back.
+- Open `/matches/sportmonks-71112` if it is live in the match list.
+- If that fixture is not live, open another Sportmonks fixture card.
+
+**Say**
+
+> “A match is identified by `matchId`. Demo is `demo`; provider matches use `sportmonks-<fixtureId>`. The frontend resets its sequence cursor and cached balls whenever `matchId` changes.”
+
+**Point at**
+
+- the provider match title,
+- the team names,
+- the live/provider label,
+- the new ball list,
+- the fact that it is not showing the demo Thread.
+
+**Switch to**
+
+Open:
+
+- `web/src/lib/useMatchStream.ts`,
+- `web/src/app/matches/[id]/page.tsx`.
+
+Point at:
+
+- match-specific cache key,
+- reset of `seenSeqs`,
+- API URL containing `matchId`,
+- `/api/matches/:id/balls?since=<seq>`.
+
+**Say**
+
+> “This is the main reason one match's Thread cannot leak into another match. Backend queries are also scoped with `WHERE match_id = $1`.”
+
+## 10:00–12:30 — Scorecard and player details
+
+**Do this**
+
+- Stay on a provider match.
+- Open **Teams**.
+- Point to the Playing XI.
+- Open **Scorecard**.
+- Point to innings, batting and bowling figures.
+
+**Say**
+
+> “For provider matches, the scorecard comes from the latest Sportmonks snapshot. It includes innings totals, batting figures, bowling figures and the Playing XI.”
+
+**Point at**
+
+- team tabs,
+- innings totals,
+- batter runs/balls/fours/sixes,
+- bowler overs/runs/wickets/economy,
+- update timestamp if shown.
+
+**Switch to**
+
+Open:
+
+- `server/src/services/sportmonksService.ts`,
+- `server/src/services/livePoller.ts`,
+- `server/src/services/matchService.ts`.
+
+Explain:
+
+- SportmonksService maps raw provider JSON.
+- LivePoller persists fixture and delivery data.
+- MatchService combines provider totals with local stored delivery aggregates.
+- `source_ball_id` prevents duplicate provider balls.
+
+**Say**
+
+> “Provider deliveries are not blindly stored as arbitrary text. They are validated for innings, over number, runs, extras and wicket types before insertion.”
+
+## 12:30–15:00 — Predictions and SQL scoring
+
+**Do this**
+
+- Return to the demo match.
+- Open the **Thread** tab.
+- Point to the six empty prediction beads.
+- Show the `0-5`, `6-10`, and `11+` choices.
+- Submit a prediction.
+
+**Say**
+
+> “A prediction is locked against a specific match, loop, innings and over. It cannot be submitted after the first delivery. One fan can only submit once for that over.”
+
+**Switch to**
+
+Open `server/src/services/predictionService.ts`.
+
+Point at:
+
+- `submitPrediction()`,
+- match row lock,
+- target over start check,
+- duplicate check,
+- prediction insert,
+- `scoreCompletedOver()`.
+
+**Say**
+
+> “Scoring uses a PostgreSQL CTE and `UPDATE ... FROM`. Exact bucket is 10 points. An adjacent bucket is 3 points. Any miss is 0. Database constraints enforce this even if two requests arrive in parallel.”
+
+**Point at**
+
+- `sql/schema.sql` uniqueness constraints.
+- `sql/views.sql` leaderboard view.
+
+## 15:00–17:30 — Chat, debate and Ask the Match
+
+**Do this**
+
+- Open **Chat**.
+- Show that messages require an account.
+- Open **Ask**.
+- Ask:
+  - “What is the current score?”
+  - “How many wickets have fallen?”
+- Ask an unsupported question such as:
+  - “Who will win tomorrow?”
+
+**Say**
+
+> “Chat and debate state are stored in PostgreSQL. Ask the Match uses SQL for numbers. The LLM is not allowed to calculate match statistics.”
+
+**Switch to**
+
+Open `server/src/services/askService.ts`.
+
+Point at:
+
+- `intent = interpretQuestionRuleBased()`,
+- the SQL score query,
+- wickets and boundary queries,
+- proof sequences,
+- unsupported refusal,
+- `LLM_PROVIDER` fallback.
+
+**Say**
+
+> “If Ask the Match returns the current score, the proof sequence contains the exact delivery IDs behind that answer. The UI can highlight those beads in The Thread.”
+
+**Switch back**
+
+Click **Highlight proof beads** if visible.
+
+## 17:30–19:00 — Architecture and database
+
+**Do this**
+
+- Open the API health endpoint.
+- Show `/api/matches`.
+- Optionally show `/api/live-matches`.
+- Open VS Code and show the project folders.
+
+**Say**
+
+> “The frontend is deployed independently from the API. The frontend uses Next.js. The API uses Express. Neon PostgreSQL is the authoritative database. Redis supports shared real-time state and rate limiting. Blob stores photos. Sportmonks provides real cricket fixtures.”
+
+**Point at the code**
+
+- `web/src/`
+- `server/src/`
+- `server/src/db/`
+- `server/src/services/`
+- `sql/schema.sql`
+- `sql/views.sql`
+- `server/vercel.json`
+
+**Point at the exact databases**
+
+- `matches`
+- `balls`
+- `sportmonks_matches`
+- `predictions`
+- `chat_messages`
+- `debates`
+
+## 19:00–20:00 — Limitations and scaling
+
+**Say**
+
+> “The current Vercel deployment uses HTTP polling because serverless functions do not keep an always-open process. The original WebSocket implementation remains for the standalone and AWS deployment path.”
+
+**Explain the biggest bottlenecks**
+
+1. WebSocket fanout.
+2. reconnect replay thundering herd.
+3. PostgreSQL write/read pressure.
+4. Redis/Pub/Sub bandwidth.
+5. provider API rate limits.
+
+**Say**
+
+> “At 100,000 users, I would shard WebSocket gateways, cache recent deliveries, pool PostgreSQL connections with PgBouncer, use read replicas, and move provider polling and fanout to queue/Redis infrastructure.”
+
+**Close**
+
+> “The project demonstrates authentication, real-time state, database integrity, provider integration, AI safety, and serverless deployment. The main design principle is that the database and API are authoritative; the frontend is only a projection of that state.”
