@@ -17,6 +17,8 @@
     "test:phase6": "node --import tsx --test tests/phase6_signature.test.ts"
   },
   "dependencies": {
+    "@vercel/blob": "^3.0.1",
+    "@vercel/functions": "^4.0.8",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",

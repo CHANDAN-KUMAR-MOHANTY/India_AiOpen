@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Camera, Send, X } from 'lucide-react';
-import { API_URL, apiFetch } from '@/lib/api';
+import { apiFetch, getApiUrl } from '@/lib/api';
 import type { BallRecord, User } from '@/lib/types';
 
 interface MomentSheetProps {
@@ -174,7 +174,7 @@ export function MomentSheet({
             {photos.map((p) => (
               <figure key={p.id} className="card" style={{ padding: 6 }}>
                 <img
-                  src={p.url.startsWith('/uploads') ? `${API_URL}${p.url}` : p.url}
+                  src={p.url.startsWith('/uploads') ? `${getApiUrl()}${p.url}` : p.url}
                   alt={p.caption ?? `Moment photo by ${p.userName}`}
                   style={{ width: '100%', height: 110, objectFit: 'cover', borderRadius: 8 }}
                 />

@@ -27,15 +27,23 @@ export class WsHub {
   private readonly unsubscribe: () => void;
 
   constructor(
-    server: http.Server,
+    server: http.Server | null,
     private readonly matchService: MatchService,
     pubsub: PubSubBus
   ) {
-    this.wss = new WebSocketServer({ server, path: '/ws' });
+    this.wss = server
+      ? new WebSocketServer({ server, path: '/ws' })
+      : new WebSocketServer({ noServer: true });
     this.unsubscribe = pubsub.subscribe((event) => this.handleEvent(event));
 
     this.wss.on('connection', (ws, req) => {
       void this.handleConnection(ws, req.url ?? '/ws');
+    });
+  }
+
+  handleUpgrade(req: http.IncomingMessage, socket: import('node:stream').Duplex, head: Buffer): void {
+    this.wss.handleUpgrade(req, socket, head, (ws) => {
+      this.wss.emit('connection', ws, req);
     });
   }
 

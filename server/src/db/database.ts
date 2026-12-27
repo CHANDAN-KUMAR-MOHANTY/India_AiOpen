@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
 import { PGlite } from '@electric-sql/pglite';
+import { attachDatabasePool } from '@vercel/functions';
 
 const { Pool } = pg;
 
@@ -24,7 +25,7 @@ export interface Queryable {
 /**
  * Unified PostgreSQL database interface.
  * Works identically against:
- *   1. Real PostgreSQL server via `pg` Pool (Docker / AWS RDS / Supabase)
+ *   1. Real PostgreSQL server via `pg` Pool (Docker / Neon / Supabase / Prisma / AWS RDS)
  *   2. Embedded real PostgreSQL via PGlite (zero-Docker tests & local dev)
  */
 export interface Database extends Queryable {
@@ -41,15 +42,26 @@ export interface CreateDatabaseOptions {
 }
 
 export async function createDatabase(options: CreateDatabaseOptions): Promise<Database> {
+  const isVercel = Boolean(process.env.VERCEL);
+  if (isVercel && !options.databaseUrl) {
+    throw new Error(
+      'Database is not configured. Connect a PostgreSQL database (DATABASE_URL) in Vercel project settings.'
+    );
+  }
+
   const usePglite = options.usePglite || !options.databaseUrl;
 
   if (!usePglite && options.databaseUrl) {
     const pool = new Pool({
       connectionString: options.databaseUrl,
-      max: 20,
-      idleTimeoutMillis: 30_000,
+      max: isVercel ? 5 : 20,
+      idleTimeoutMillis: isVercel ? 10_000 : 30_000,
       connectionTimeoutMillis: 5_000,
     });
+
+    if (isVercel) {
+      attachDatabasePool(pool);
+    }
 
     // Verify connectivity early with a clear error message.
     await pool.query('SELECT 1');

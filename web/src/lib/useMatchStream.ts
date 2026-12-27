@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { WS_URL, apiFetch } from './api';
+import { apiFetch, getWsUrl } from './api';
 import type { BallRecord, ChatMessage, DebateView, MatchSummary } from './types';
 
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'offline';
@@ -114,7 +114,7 @@ export function useMatchStream(matchId: string, callbacks: StreamCallbacks = {})
       const beforeReconnectSeq = since;
       setConnection(hadConnectedOnce ? 'reconnecting' : 'connecting');
 
-      ws = new WebSocket(`${WS_URL}?matchId=${encodeURIComponent(matchId)}&since=${since}`);
+      ws = new WebSocket(`${getWsUrl()}?matchId=${encodeURIComponent(matchId)}&since=${since}`);
 
       ws.onopen = () => {
         if (cancelled) return;

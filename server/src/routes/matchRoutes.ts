@@ -3,6 +3,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
+import { put } from '@vercel/blob';
 import { z } from 'zod';
 import type { AppDependencies } from '../app.js';
 import { requireAdmin, requireAuth } from '../middleware/auth.js';
@@ -65,18 +66,25 @@ export function registerFullRoutes(
 ): void {
   const { authService, matchService, config } = deps;
 
-  // Serve uploaded photos cleanly in local/single-node deployments
-  fs.mkdirSync(config.uploadDir, { recursive: true });
-  app.use('/uploads', express.static(config.uploadDir));
+  const isVercel = Boolean(process.env.VERCEL);
+  const useBlobStorage = Boolean(process.env.BLOB_READ_WRITE_TOKEN) || isVercel;
 
-  const storage = multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, config.uploadDir),
-    filename: (_req, file, cb) => {
-      const ext = path.extname(file.originalname).toLowerCase() || '.jpg';
-      const safeExt = ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) ? ext : '.jpg';
-      cb(null, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${safeExt}`);
-    },
-  });
+  if (!isVercel) {
+    // Serve uploaded photos cleanly in local/single-node deployments
+    fs.mkdirSync(config.uploadDir, { recursive: true });
+    app.use('/uploads', express.static(config.uploadDir));
+  }
+
+  const storage = useBlobStorage
+    ? multer.memoryStorage()
+    : multer.diskStorage({
+        destination: (_req, _file, cb) => cb(null, config.uploadDir),
+        filename: (_req, file, cb) => {
+          const ext = path.extname(file.originalname).toLowerCase() || '.jpg';
+          const safeExt = ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) ? ext : '.jpg';
+          cb(null, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${safeExt}`);
+        },
+      });
   const upload = multer({ storage, limits: { fileSize: 5 * 1024 * 1024 } });
 
   // ================= PHASE 2: LIVE FEED =================
@@ -248,11 +256,32 @@ export function registerFullRoutes(
     upload.single('photo'),
     async (req, res, next) => {
       try {
-        const url = req.file
-          ? `/uploads/${req.file.filename}`
-          : typeof req.body?.url === 'string' && req.body.url.trim()
-          ? req.body.url.trim()
-          : '';
+        let url = '';
+        if (req.file) {
+          if (useBlobStorage) {
+            if (!process.env.BLOB_READ_WRITE_TOKEN) {
+              res.status(503).json({
+                error:
+                  'File uploads require Vercel Blob (BLOB_READ_WRITE_TOKEN). Connect a Blob store or submit an image URL instead.',
+                code: 'BLOB_NOT_CONFIGURED',
+              });
+              return;
+            }
+            const ext = path.extname(req.file.originalname).toLowerCase() || '.jpg';
+            const safeExt = ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) ? ext : '.jpg';
+            const pathname = `moments/${req.params.id}/${req.params.seq}-${Date.now()}${safeExt}`;
+            const blob = await put(pathname, req.file.buffer, {
+              access: 'public',
+              contentType: req.file.mimetype || 'image/jpeg',
+              addRandomSuffix: true,
+            });
+            url = blob.url;
+          } else {
+            url = `/uploads/${req.file.filename}`;
+          }
+        } else if (typeof req.body?.url === 'string' && req.body.url.trim()) {
+          url = req.body.url.trim();
+        }
         if (!url) {
           res.status(400).json({ error: 'Provide a photo file or url.' });
           return;
