@@ -51,6 +51,11 @@ export function createApp(deps: AppDependencies): Express {
 
   app.use(express.json({ limit: '1mb' }));
 
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    next();
+  });
+
   app.get('/', (_req: Request, res: Response) => {
     res.redirect(302, 'https://web-roan-sigma-18.vercel.app');
   });

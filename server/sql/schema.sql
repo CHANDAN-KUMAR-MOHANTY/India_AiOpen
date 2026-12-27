@@ -43,6 +43,14 @@ CREATE TABLE IF NOT EXISTS matches (
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Sportmonks fixture association and cached lineup/scorecard payload.
+CREATE TABLE IF NOT EXISTS sportmonks_matches (
+    match_id       TEXT PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
+    fixture_id     TEXT NOT NULL UNIQUE,
+    snapshot_json  JSONB NOT NULL DEFAULT '{}'::JSONB,
+    synced_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 
 -- 3. BALLS (Append-Only Event Log) -------------------------------------
 -- `seq` strictly increases per match and NEVER resets (even across demo loops).
@@ -67,6 +75,7 @@ CREATE TABLE IF NOT EXISTS balls (
     is_wicket           BOOLEAN NOT NULL DEFAULT FALSE,
     wicket_type         TEXT CHECK (wicket_type IS NULL OR wicket_type IN ('bowled', 'caught', 'lbw', 'run_out', 'stumped')),
     commentary          TEXT,
+    source_ball_id      TEXT,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
     CONSTRAINT uq_balls_match_seq UNIQUE (match_id, seq),
@@ -75,6 +84,11 @@ CREATE TABLE IF NOT EXISTS balls (
         OR (extra_type IS NULL OR extra_type IN ('bye', 'leg_bye'))
     )
 );
+
+ALTER TABLE balls ADD COLUMN IF NOT EXISTS source_ball_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_balls_source_id
+    ON balls (match_id, source_ball_id)
+    WHERE source_ball_id IS NOT NULL;
 
 -- Critical index for O(log N + k) reconnect replay: WHERE match_id = $1 AND seq > $2 ORDER BY seq
 CREATE INDEX IF NOT EXISTS idx_balls_replay

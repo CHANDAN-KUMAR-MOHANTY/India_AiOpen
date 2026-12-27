@@ -484,6 +484,17 @@ export class LivePoller {
     }
   }
 
+  async refreshAll(): Promise<{ liveFixtures: number; refreshedMatches: number }> {
+    let refreshedMatches = 0;
+    for (const [matchId, attached] of this.attached.entries()) {
+      if (attached.inFlight) continue;
+      await this.poll(matchId, attached);
+      refreshedMatches += 1;
+    }
+    const liveFixtures = refreshedMatches;
+    return { liveFixtures, refreshedMatches };
+  }
+
   async getScorecard(matchId: string): Promise<MatchScorecard> {
     if (matchId === 'demo') {
       return {

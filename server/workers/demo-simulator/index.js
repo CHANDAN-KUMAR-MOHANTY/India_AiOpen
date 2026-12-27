@@ -13,6 +13,17 @@ async function deliverBall() {
   await response.json();
 }
 
+async function refreshLiveMatches() {
+  if (!process.env.CRON_SECRET) throw new Error('CRON_SECRET is not configured.');
+  const response = await fetch(`${appUrl}/api/cron/live`, {
+    headers: { authorization: `Bearer ${process.env.CRON_SECRET}` },
+  });
+  if (!response.ok) {
+    throw new Error(`Live refresh failed: ${response.status}`);
+  }
+  await response.json();
+}
+
 async function run() {
   console.log(`[demo-simulator] connected to ${appUrl}`);
   while (!stopping) {
@@ -20,6 +31,11 @@ async function run() {
       await deliverBall();
     } catch (error) {
       console.error('[demo-simulator]', error);
+    }
+    try {
+      await refreshLiveMatches();
+    } catch (error) {
+      console.error('[live-refresh]', error);
     }
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }

@@ -89,6 +89,27 @@ export function registerFullRoutes(
       });
   const upload = multer({ storage, limits: { fileSize: 5 * 1024 * 1024 } });
 
+  app.get('/api/cron/live', async (req, res) => {
+    const authorization = req.headers.authorization;
+    const bearer = process.env.CRON_SECRET ? `Bearer ${process.env.CRON_SECRET}` : null;
+    if (!req.headers['x-vercel-cron'] && (!bearer || authorization !== bearer)) {
+      res.status(401).json({ error: 'Unauthorized scheduled task.' });
+      return;
+    }
+    if (!services.livePoller) {
+      res.status(503).json({ error: 'Live poller is unavailable.' });
+      return;
+    }
+    try {
+      const result = await services.livePoller.refreshAll();
+      res.json({ status: 'ok', ...result });
+    } catch (error) {
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Live refresh failed.',
+      });
+    }
+  });
+
   app.get('/api/cron/simulator', async (req, res) => {
     const authorization = req.headers.authorization;
     const bearer = process.env.CRON_SECRET ? `Bearer ${process.env.CRON_SECRET}` : null;

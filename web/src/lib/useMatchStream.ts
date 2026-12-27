@@ -1,17 +1,22 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiFetch, getWsUrl } from './api';
+import { apiFetch } from './api';
 import type { BallRecord, ChatMessage, DebateView, MatchSummary } from './types';
 
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'offline';
 
-const CACHE_KEY = 'krikbuzz_offline_snapshot_v1';
+const CACHE_PREFIX = 'krikbuzz_offline_snapshot_v1';
+
+function cacheKey(matchId: string): string {
+  return `${CACHE_PREFIX}:${matchId}`;
+}
 
 interface StreamCallbacks {
   onChat?: (msg: ChatMessage) => void;
   onDebate?: (debate: DebateView) => void;
   onPredictionScored?: () => void;
+  onMatchUpdated?: () => void;
   onWicket?: (ball: BallRecord) => void;
 }
 
@@ -45,8 +50,9 @@ export function useMatchStream(matchId: string, callbacks: StreamCallbacks = {})
       if (found) {
         setMatch(found);
         setError(null);
+        callbacksRef.current.onMatchUpdated?.();
         if (typeof window !== 'undefined') {
-          localStorage.setItem(CACHE_KEY, JSON.stringify({ match: found, balls: [] }));
+          localStorage.setItem(cacheKey(matchId), JSON.stringify({ match: found, balls: [] }));
         }
       }
     } catch (err) {
@@ -61,10 +67,18 @@ export function useMatchStream(matchId: string, callbacks: StreamCallbacks = {})
   }, [matchId]);
 
   useEffect(() => {
+    lastSeqRef.current = 0;
+    seenSeqsRef.current.clear();
+    setMatch(null);
+    setBalls([]);
+    setAwayMarkerAfterSeq(null);
+    setReplayedCount(0);
+    setWicketAnnouncement('');
+
     // Load cached snapshot first so offline/slow reloads feel instant
     if (typeof window !== 'undefined') {
       try {
-        const raw = localStorage.getItem(CACHE_KEY);
+        const raw = localStorage.getItem(cacheKey(matchId));
         if (raw) {
           const parsed = JSON.parse(raw) as { match?: MatchSummary; balls?: BallRecord[] };
           if (parsed.match && parsed.match.id === matchId) setMatch(parsed.match);
@@ -87,7 +101,7 @@ export function useMatchStream(matchId: string, callbacks: StreamCallbacks = {})
     if (typeof window !== 'undefined') {
       try {
         localStorage.setItem(
-          CACHE_KEY,
+        cacheKey(matchId),
           JSON.stringify({ match, balls: balls.slice(-120) })
         );
       } catch {
@@ -97,105 +111,58 @@ export function useMatchStream(matchId: string, callbacks: StreamCallbacks = {})
   }, [match, balls]);
 
   useEffect(() => {
-    let ws: WebSocket | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let cancelled = false;
-    let hadConnectedOnce = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
 
-    const connect = () => {
+    const poll = async () => {
       if (cancelled) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         setConnection('offline');
-        reconnectTimer = setTimeout(connect, 2500);
         return;
       }
-
-      const since = lastSeqRef.current;
-      const beforeReconnectSeq = since;
-      setConnection(hadConnectedOnce ? 'reconnecting' : 'connecting');
-
-      ws = new WebSocket(`${getWsUrl()}?matchId=${encodeURIComponent(matchId)}&since=${since}`);
-
-      ws.onopen = () => {
+      try {
+        setConnection(lastSeqRef.current === 0 ? 'connecting' : 'live');
+        const data = await apiFetch<{ balls: BallRecord[] }>(
+          `/api/matches/${encodeURIComponent(matchId)}/balls?since=${lastSeqRef.current}`
+        );
         if (cancelled) return;
-        if (hadConnectedOnce && beforeReconnectSeq > 0) {
-          setAwayMarkerAfterSeq(beforeReconnectSeq);
+        const newBalls: BallRecord[] = [];
+        for (const ball of data.balls) {
+          if (seenSeqsRef.current.has(ball.seq)) continue;
+          seenSeqsRef.current.add(ball.seq);
+          if (ball.seq > lastSeqRef.current) lastSeqRef.current = ball.seq;
+          newBalls.push(ball);
         }
-        hadConnectedOnce = true;
+        if (newBalls.length > 0) {
+          setBalls((previous) =>
+            [...previous, ...newBalls]
+              .sort((a, b) => a.seq - b.seq)
+              .slice(-180)
+          );
+          const wicket = newBalls.find((ball) => ball.isWicket);
+          if (wicket) {
+            setWicketAnnouncement(
+              `Wicket! ${wicket.batter} dismissed by ${wicket.bowler}, over ${wicket.overNumber}.`
+            );
+            callbacksRef.current.onWicket?.(wicket);
+          }
+          await refreshMatch();
+        } else {
+          await refreshMatch();
+        }
         setConnection('live');
         setError(null);
-      };
-
-      ws.onmessage = (event) => {
-        if (cancelled) return;
-        try {
-          const msg = JSON.parse(event.data as string);
-
-          if (msg.type === 'ball') {
-            const ball = msg as BallRecord;
-            if (seenSeqsRef.current.has(ball.seq)) return; // Strict dedupe by seq!
-            seenSeqsRef.current.add(ball.seq);
-            if (ball.seq > lastSeqRef.current) lastSeqRef.current = ball.seq;
-
-            setBalls((prev) => {
-              const next = [...prev, ball];
-              next.sort((a, b) => a.seq - b.seq);
-              return next.slice(-180);
-            });
-
-            if (ball.isWicket && !ball.replayed) {
-              const announcement = `Wicket! ${ball.batter} dismissed by ${ball.bowler}, over ${ball.overNumber}.`;
-              setWicketAnnouncement(announcement);
-              callbacksRef.current.onWicket?.(ball);
-            }
-            void refreshMatch();
-          } else if (msg.type === 'commentary') {
-            setBalls((prev) =>
-              prev.map((b) =>
-                b.seq === msg.seq ? { ...b, commentary: msg.commentary } : b
-              )
-            );
-          } else if (msg.type === 'replay_complete') {
-            setReplayedCount(Number(msg.replayedCount ?? 0));
-          } else if (msg.type === 'chat' && msg.message) {
-            callbacksRef.current.onChat?.(msg.message as ChatMessage);
-          } else if (msg.type === 'debate' && msg.debate) {
-            callbacksRef.current.onDebate?.(msg.debate as DebateView);
-          } else if (msg.type === 'prediction_scored') {
-            callbacksRef.current.onPredictionScored?.();
-          }
-        } catch {
-          // Ignore malformed frames
-        }
-      };
-
-      ws.onclose = () => {
-        if (cancelled) return;
-        setConnection(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting');
-        reconnectTimer = setTimeout(connect, 1800);
-      };
-
-      ws.onerror = () => {
-        ws?.close();
-      };
+      } catch (error) {
+        setConnection('reconnecting');
+        setError(error instanceof Error ? error.message : 'Unable to reach match server');
+      }
     };
 
-    const handleOnline = () => {
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      connect();
-    };
-    const handleOffline = () => setConnection('offline');
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    connect();
-
+    void poll();
+    pollTimer = setInterval(() => void poll(), 2500);
     return () => {
       cancelled = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-      ws?.close();
+      if (pollTimer) clearInterval(pollTimer);
     };
   }, [matchId, refreshMatch]);
 
