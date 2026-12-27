@@ -1,7 +1,12 @@
-# Krikbuzz Live — AWS EC2 + Docker + Vercel Deployment Guide
+# Krikbuzz Live — AWS EC2 Deployment Guide
 
-Your **Next.js frontend** is already live on Vercel:
-- **Frontend URL:** `https://krikbuzz-live-topaz.vercel.app`
+The currently deployed application uses Vercel projects:
+
+- Frontend: `https://web-roan-sigma-18.vercel.app`
+- API: `https://krikbuzz-api-five.vercel.app`
+- Database: Neon PostgreSQL
+
+This guide is for the alternative always-on AWS EC2/Docker deployment.
 
 This guide deploys the **always-on backend** (2× Node/Express/WebSocket instances + PostgreSQL 16 + Redis 7 + Caddy auto-HTTPS/`wss://`) on **one AWS EC2 instance** — so WebSockets and the 2.5s `demo` simulator never sleep.
 

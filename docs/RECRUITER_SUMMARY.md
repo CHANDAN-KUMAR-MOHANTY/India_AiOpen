@@ -5,7 +5,7 @@ Use this 1-page cheat sheet when presenting **Krikbuzz Live** in interviews or c
 ---
 
 ## 30-Second Elevator Pitch
-> **Krikbuzz Live** is a mobile-first real-time cricket match centre built with **TypeScript, Next.js, Node/Express, WebSockets, PostgreSQL, and Redis**. A live simulator persists deliveries with a monotonic sequence number and pushes them to every connected fan in under a second — with zero-loss reconnect replay, atomic prediction scoring, rate-limited & moderated chat, Dressing Room Debates with persuasion tracking, and a SQL-verified “Ask the Match” engine that prevents AI hallucinations by computing every number in PostgreSQL.
+> **Krikbuzz Live** is a deployed mobile-first cricket match centre built with **TypeScript, Next.js, Node/Express, PostgreSQL, Redis, Vercel, and Sportmonks**. The system combines a continuously running demo simulator, live provider fixture discovery, provider scorecards and player figures, atomic delivery ingestion, predictions, moderated chat, debate/persuasion features, and a SQL-verified “Ask the Match” engine.
 
 ---
 

@@ -1,88 +1,174 @@
-# Krikbuzz Live — Architecture & Engineering Notes
+# Krikbuzz Live — Architecture
 
-This document explains the three required engineering deep-dives from the Krikbuzz Live brief, plus our multi-instance design and planned **Vercel + AWS** deployment blueprint.
+## Runtime architecture
 
----
-
-## 1. System Architecture
+The deployed application currently uses two independent Vercel projects:
 
 ```mermaid
 flowchart LR
-    Client["Next.js PWA (The Thread)<br/>Vercel (planned)"]
-    LB["Load Balancer / Sticky WS<br/>AWS ALB (planned)"]
-    API1["Node + Express + ws<br/>Instance api-1 :4000"]
-    API2["Node + Express + ws<br/>Instance api-2 :4001"]
-    Redis["Redis 7<br/>Pub/Sub + Sliding Window RL"]
-    PG[("PostgreSQL 16<br/>Append-Only Balls + Views")]
-    LLM["Single LLM Provider Module<br/>(mock / gemini / openai)"]
-
-    Client -->|REST + WS /ws?matchId&since| LB
-    LB --> API1
-    LB --> API2
-    API1 <--> Redis
-    API2 <--> Redis
-    API1 <--> PG
-    API2 <--> PG
-    API1 -.->|Async Commentary / Mod / Intent| LLM
-    API2 -.->|Async Commentary / Mod / Intent| LLM
+    Browser["Browser / PWA"] --> Web["web project\nNext.js"]
+    Web -->|"NEXT_PUBLIC_API_URL\n/api/*"| API["krikbuzz-api project\nExpress"]
+    API --> Neon[("Neon PostgreSQL")]
+    API --> Redis["Redis"]
+    API --> Blob["Vercel Blob"]
+    API --> Sportmonks["Sportmonks"]
+    Daemon["Demo simulator daemon"] -->|"Signed simulator call"| API
 ```
 
-- **Why single provider module?** Swapping `LLM_PROVIDER` (`mock` / `gemini` / `openai`) or toggling `LLM_ENABLED=false` requires zero code changes. The live cricket feed **never waits** for the LLM.
-- **Why PostgreSQL + Redis?** PostgreSQL is the single source of truth for ordering (`seq`), integrity (`CHECK` / `UNIQUE` / `FOREIGN KEY`), transactions, and analytics views. Redis distributes real-time events and the 5-msg/10s chat rate limit across 2+ API instances.
+### Frontend
 
----
+The `web` project contains the login/signup journey, match centre, The Thread, scorecard, chat, Ask, predictions, debates and ranks.
 
-## 2. How Zero-Loss Reconnect Replay Works
+### Backend
 
-Every delivery in `balls` receives a **strictly increasing integer `seq`** per match inside a PostgreSQL transaction (`SELECT ... FROM matches WHERE id = $1 FOR UPDATE`). Even when the `demo` match loops forever, `current_loop` increments while **`seq` never resets**.
+The `krikbuzz-api` project contains the Express REST API, Neon database access, Sportmonks sync, demo delivery, and serverless HTTP handlers.
 
-When a fan reconnects with `GET /ws?matchId=demo&since=<lastSeenSeq>`:
+### Background demo simulator
 
-1. **Buffer first:** The server marks the socket as `replaying = true` and queues any live `ball` events arriving from Redis Pub/Sub into a per-socket `liveBuffer`.
-2. **Ordered SQL replay:** It executes an index scan:
-   ```sql
-   SELECT * FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC;
-   ```
-   Using composite index `idx_balls_replay (match_id, seq)`, lookup is $O(\log N + k)$.
-3. **Send missed balls first:** Each ball is sent with `"type": "ball"` and `"replayed": true`, advancing `client.lastSentSeq`.
-4. **Flush & deduplicate:** `liveBuffer` is sorted by `seq`, and only balls with `seq > client.lastSentSeq` are sent — guaranteeing **zero gaps and zero duplicates**.
-5. **UI marker:** Server sends `{ type: "replay_complete", replayedCount, lastSeq }`. The frontend unrolls missed beads under a dismissible **“While you were away”** marker and also runs its own `seenSeqs` `Set<number>` guard.
+A Vercel daemon calls the protected `/api/cron/simulator` route every 2.5 seconds. This is an implementation detail of Vercel and keeps the demo match active without an in-memory `setInterval` inside serverless requests.
 
----
+## Live data flow
 
-## 3. How Invented (Hallucinated) Stats Are Prevented
+```mermaid
+sequenceDiagram
+    participant Browser
+    participant Frontend
+    participant API
+    participant Sportmonks
+    participant DB
 
-**Rule:** The LLM is **never allowed** to compute or recall match statistics.
+    Browser->>Frontend: Open live match centre
+    Frontend->>API: GET /api/matches
+    Frontend->>API: GET /api/live-matches
+    Frontend->>API: POST /api/matches/sportmonks-id/sync
+    API->>Sportmonks: Fetch fixture details
+    API->>DB: Persist fixture and deliveries
+    Frontend->>API: Poll match and ball endpoints
+    API->>DB: Read current score and balls
+    API-->>Frontend: Match, scorecard and delivery data
+```
 
-1. **Intent extraction:** `LlmProvider.interpretQuestionRuleBased()` maps the fan's question to a strict typed intent (`match_score`, `wickets`, `boundaries`, `over_summary`, `player_stats`, or `unsupported`).
-2. **Code computes everything in PostgreSQL:** `AskService` executes parameterized SQL queries against `balls` and `v_match_scoreboard` / `v_over_summaries` to compute exact runs, balls faced, strike rate, extras, wickets, and run rate.
-3. **Proof beads returned:** Every SQL query returns `proof_seqs` (`ARRAY_AGG(seq ORDER BY seq)`). In **The Thread**, tapping **“Highlight proof beads”** visually outlines every exact delivery behind the number.
-4. **Explicit refusal:** Questions about future winners, weather, pitch reports, unrelated trivia, or unrecorded players return `refused: true` with zero fabricated numbers.
-5. **Optional phrasing only:** If `LLM_ENABLED=true`, the LLM receives ONLY the verified JSON object from PostgreSQL and is instructed never to alter or add any number.
+## Data model
 
----
+The main entities are:
 
-## 4. What Breaks First at 100,000 Concurrent Fans?
+- `users`
+- `matches`
+- `sportmonks_matches`
+- `balls`
+- `predictions`
+- `chat_messages`
+- `reactions`
+- `photos`
+- `debates`
+- `debate_votes`
+- `debate_switches`
 
-| Bottleneck (in order of failure) | Why it breaks first | Mitigation at scale |
-| :--- | :--- | :--- |
-| **1. Single Node.js WebSocket fanout** | `JSON.stringify()` + 100k `ws.send()` loops saturate one event loop and exhaust memory (~10–50 KB per socket = 1–5 GB RAM/node). | Pre-serialize each ball frame once per event; horizontally shard WS gateways (10k–20k sockets/node behind ALB/NLB) fed by Redis/NATS/Kafka. |
-| **2. Reconnect replay thundering herd** | If a mobile tower drops 20k fans simultaneously, 20k `SELECT * FROM balls WHERE seq > $2` queries slam PostgreSQL at once. | Cache the latest 500 balls in a **Redis ring buffer / Stream** (`XREAD`) and serve 99% of reconnects from memory; add jittered exponential backoff + Postgres read replicas. |
-| **3. PostgreSQL write/connection pressure** | Every chat message, reaction, prediction, and debate vote hits the primary DB pool simultaneously at over-end spikes. | Use **PgBouncer** transaction pooling, batch high-volume reactions asynchronously via a queue, and keep scoreboard/leaderboard reads on materialized views or cached Redis keys. |
-| **4. Single Redis Pub/Sub channel** | Broadcast fanout across dozens of WS gateway nodes multiplies outbound bandwidth from one Redis shard. | Shard pub/sub by `matchId`, move hot broadcasts to **Redis Cluster / Kafka**, or offload fanout to a managed edge gateway (AWS API Gateway WS / Cloudflare Durable Objects). |
-| **5. LLM commentary latency & quota** | Calling an external LLM per ball under burst traffic hits rate limits or hangs threads. | Already mitigated: ball broadcasts FIRST; commentary runs asynchronously with strict `LLM_TIMEOUT_MS` and instant deterministic template fallback. |
+Every delivery belongs to a match and has a monotonically increasing `seq`.
 
----
+Demo matches use `loop_number` for innings-loop isolation. Provider matches use loop 1 and provider source IDs for deduplication.
 
-## 5. Planned Deployment Blueprint (Always-On, No Sleep)
+## Match summary consistency
 
-Per project instructions, deployment is **prepared as config & docs only** and will be executed separately:
+The match summary API combines:
 
-- **Frontend (`web/`) → Vercel:** Set `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_WS_URL` pointing to the AWS HTTPS/WSS backend.
-- **Backend (`server/`) → AWS (ECS Fargate / EC2 with Docker Compose):**
-  - Always-on (does **not** sleep — critical for live WebSockets & the 2.5s demo simulator).
-  - Run `api-1` (`DEMO_SIMULATOR_ENABLED=true`) and `api-2` (`DEMO_SIMULATOR_ENABLED=false`) behind an **AWS Application Load Balancer** with WebSocket support enabled.
-- **PostgreSQL → AWS RDS (PostgreSQL 16)** with `sql/schema.sql` and `sql/views.sql` applied on boot.
-- **Redis → AWS ElastiCache (Redis 7)** with `REDIS_ENABLED=true`.
-- **Photos → AWS S3** (swap `multer.diskStorage` for S3 presigned/put adapter behind the same `photos.url` column).
-- **Secrets:** Managed via AWS Secrets Manager / Vercel Environment Variables — never committed to Git.
+- match cursor fields in `matches`,
+- the active Provider innings snapshot,
+- PostgreSQL aggregate views,
+- Sportmonks match association metadata.
+
+For demo matches, the SQL scoreboard is authoritative.
+
+For provider matches, provider innings totals are provider-authoritative and stored delivery totals are used to compute additional Thread state. The `deliveryFeedBehind` flag warns where provider totals exceed locally imported delivery totals.
+
+## Delivery ingestion
+
+For each Sportmonks delivery:
+
+1. Validate innings 1 or 2.
+2. Validate batter/bowler runs and known extra values.
+3. Generate a monotonic database sequence.
+4. Check `source_ball_id` for duplicate provider events.
+5. Insert into `balls`.
+6. Update match cursor fields.
+7. Publish a live event to the in-process or Redis bus.
+
+This prevents the same provider event from being imported twice.
+
+## Provider scorecard
+
+`LivePoller.getScorecard()` returns the latest provider snapshot:
+
+- Playing XI,
+- innings totals,
+- batting figures,
+- bowling figures,
+- sync timestamp.
+
+The snapshot is refreshed during fixture sync and polling.
+
+Demo matches use a demo-specific Playing XI and SQL-backed innings totals.
+
+## Frontend live updates
+
+The Vercel frontend uses HTTP polling:
+
+- match summaries refresh every five seconds,
+- fixture discovery refreshes in the UI,
+- match balls poll every 2.5 seconds,
+- side data refreshes after match actions,
+- the browser caches an offline snapshot.
+
+HTTP polling avoids requiring persistent WebSockets on serverless functions.
+
+## Standalone WebSocket replay
+
+The standalone server deployment retains `server/src/ws/wsHub.ts`.
+
+When a client reconnects:
+
+1. The socket starts buffering live events.
+2. PostgreSQL returns rows with `seq > lastSeenSeq`.
+3. Missed balls are replayed first.
+4. Buffered balls are ordered and deduplicated.
+5. `replay_complete` confirms the replay position.
+
+This protects against mobile reconnect gaps and duplicate deliveries.
+
+## Database invariants
+
+Important constraints include:
+
+- unique player/reaction combinations,
+- unique debate switch per fan,
+- unique predictions by match/user/loop/innings/over,
+- positive/valid sequence numbers,
+- legal-ball 1–6 ranges,
+- valid extra and wicket types,
+- foreign-key integrity.
+
+## Scale limits
+
+The first Vercel-specific limits are:
+
+- serverless cold starts,
+- Hobby function duration,
+- HTTP polling fanout,
+- daemon resource usage,
+- provider rate limits,
+- database connection pressure.
+
+The always-on container/AWS design is better for native WebSockets and 100,000+ simultaneous connections.
+
+## Alternative AWS deployment
+
+The repository includes AWS EC2/Docker assets:
+
+- Dockerized API,
+- PostgreSQL,
+- Redis,
+- Caddy,
+- two API instances,
+- Elastic-IP/domain instructions.
+
+AWS is an available deployment option, but it is not the current live Vercel deployment.
