@@ -3,10 +3,12 @@
   "fluid": true,
   "services": {
     "frontend": {
-      "root": "web"
+      "root": "web",
+      "framework": "nextjs"
     },
     "backend": {
       "root": "server",
+      "framework": "express",
       "entrypoint": "src/vercel.ts",
       "functions": {
         "src/vercel.ts": {
