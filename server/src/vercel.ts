@@ -15,6 +15,8 @@ import { LlmProvider } from './ai/llmProvider.js';
 import { ChatService } from './services/chatService.js';
 import { AskService } from './services/askService.js';
 import { SignatureService } from './services/signatureService.js';
+import { SportmonksService } from './services/sportmonksService.js';
+import { LivePoller } from './services/livePoller.js';
 import { registerFullRoutes } from './routes/matchRoutes.js';
 import { WsHub } from './ws/wsHub.js';
 import { createApp } from './app.js';
@@ -60,6 +62,17 @@ async function bootstrapRuntime(): Promise<RuntimeState> {
   const chat = new ChatService(db, rateLimiter, llm, pubsub);
   const ask = new AskService(db, llm);
   const signature = new SignatureService(db, pubsub, llm);
+  const sportmonks = new SportmonksService(
+    config.sportmonksApiToken,
+    config.sportmonksBaseUrl
+  );
+  const livePoller = new LivePoller(
+    db,
+    pubsub,
+    sportmonks,
+    config.sportmonksPollIntervalMs,
+    predictions
+  );
 
   // Wire asynchronous post-ball hooks (ball is always broadcast before these run)
   simulator.onBallDelivered(async (ctx) => {
@@ -115,6 +128,7 @@ async function bootstrapRuntime(): Promise<RuntimeState> {
         chat,
         ask,
         signature,
+        livePoller,
       }),
   });
 

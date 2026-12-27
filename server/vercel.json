@@ -1,0 +1,30 @@
+{
+  "functions": {
+    "api/index.js": {
+      "maxDuration": 60
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/ws(.*)",
+      "destination": "/api/index"
+    }
+  ],
+  "daemons": {
+    "demo-simulator": {
+      "root": "workers/demo-simulator",
+      "entrypoint": "Dockerfile",
+      "instances": {
+        "iad1": 1
+      }
+    }
+  }
+}

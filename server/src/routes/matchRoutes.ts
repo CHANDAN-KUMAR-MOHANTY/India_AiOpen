@@ -12,6 +12,7 @@ import type { PredictionService } from '../services/predictionService.js';
 import type { ChatService } from '../services/chatService.js';
 import type { AskService } from '../services/askService.js';
 import type { SignatureService } from '../services/signatureService.js';
+import type { LivePoller } from '../services/livePoller.js';
 
 export interface FullServices {
   simulator: SimulatorService;
@@ -19,6 +20,7 @@ export interface FullServices {
   chat: ChatService;
   ask: AskService;
   signature: SignatureService;
+  livePoller?: LivePoller;
 }
 
 const predictionSchema = z.object({
@@ -86,6 +88,74 @@ export function registerFullRoutes(
         },
       });
   const upload = multer({ storage, limits: { fileSize: 5 * 1024 * 1024 } });
+
+  app.get('/api/cron/simulator', async (req, res) => {
+    const authorization = req.headers.authorization;
+    const bearer = process.env.CRON_SECRET ? `Bearer ${process.env.CRON_SECRET}` : null;
+    if (!req.headers['x-vercel-cron'] && (!bearer || authorization !== bearer)) {
+      res.status(401).json({ error: 'Unauthorized scheduled task.' });
+      return;
+    }
+    try {
+      const result = await services.simulator.deliverBall('demo', {});
+      res.json({ status: 'ok', seq: result.ball.seq });
+    } catch (error) {
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Simulator failed.',
+      });
+    }
+  });
+
+  app.get('/api/live-matches', async (_req, res, next) => {
+    try {
+      const fixtures = await services.livePoller?.fetchFixtures() ?? [];
+      res.json({
+        configured: services.livePoller?.configured ?? false,
+        matches: fixtures,
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post(
+    '/api/matches/:id/sync',
+    requireAuth(authService),
+    async (req, res, next) => {
+      try {
+        const body = z.object({ fixtureId: z.union([z.string(), z.number()]) }).parse(req.body);
+        if (!services.livePoller) {
+          res.status(503).json({
+            error: 'Sportmonks live sync is unavailable.',
+            code: 'SPORTMONKS_NOT_CONFIGURED',
+          });
+          return;
+        }
+        const result = await services.livePoller.attach(req.params.id, String(body.fixtureId));
+        res.status(202).json(result);
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  app.get('/api/matches/:id/scorecard', async (req, res, next) => {
+    try {
+      const scorecard = services.livePoller
+        ? await services.livePoller.getScorecard(req.params.id)
+        : null;
+      if (!scorecard) {
+        res.status(404).json({
+          error: 'Scorecard is unavailable.',
+          code: 'SCORECARD_NOT_FOUND',
+        });
+        return;
+      }
+      res.json({ scorecard });
+    } catch (error) {
+      next(error);
+    }
+  });
 
   // ================= PHASE 2: LIVE FEED =================
   // Contract: GET /api/matches/:id/balls?since=<seq> -> { "balls": [...] }
