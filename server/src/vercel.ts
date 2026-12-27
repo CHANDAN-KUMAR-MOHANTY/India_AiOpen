@@ -29,6 +29,7 @@ interface RuntimeState {
 
 let runtimePromise: Promise<RuntimeState> | null = null;
 let runtimeInstance: RuntimeState | null = null;
+console.log('[vercel] module loaded: src/vercel.ts');
 
 async function bootstrapRuntime(): Promise<RuntimeState> {
   const config = loadConfig();

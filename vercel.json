@@ -9,6 +9,7 @@
     "backend": {
       "root": "server",
       "framework": "express",
+      "buildCommand": "",
       "entrypoint": "src/vercel.ts",
       "functions": {
         "src/vercel.ts": {
